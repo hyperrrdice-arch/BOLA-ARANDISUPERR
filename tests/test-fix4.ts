@@ -94,6 +94,18 @@
  *    ABSTAIN (3 layak, nol tiket/leg); kontrol: cek akhir sebelum
  *    14:10:01 tetap menerbitkan 4 laga. Head c246f4f menghitung batas
  *    dari UID alias terpilih saja → bukti kanonik grup hilang.
+ *  - D18: grup laga fisik TANPA bukti kanonik sama sekali yang seluruh
+ *    barisnya baris mt_ (TheStats) ditahan saat penerbitan. Reproduksi
+ *    laga Real Madrid–Alavés 29 Nov 2026: pick mt_ ber-UID kosong,
+ *    alias dataset tidak ada (kickoff baris mt_ meleset +23 jam dari
+ *    kembar sm_-nya — di luar toleransi rantai tautan 120 menit),
+ *    kickoff ledger masih masa depan → head 25a0fc4 menerbitkannya
+ *    walau laga aslinya sudah selesai dan kalah sebelum cutoff.
+ *    Kontrol: mt_ BERBUKTI kanonik tetap terbit (D18b); sm_ tanpa
+ *    bukti tetap fallback lama (D18c); grup campuran mt_+sm_ tertaut
+ *    tanpa bukti tetap terbit (D18d); seleksi tanpa nowUtc tidak
+ *    berubah (D18e); dataset absen total tetap menahan grup mt_
+ *    murni (D18f).
  */
 import { spawn } from "node:child_process";
 import fs from "node:fs";
@@ -1202,6 +1214,126 @@ async function main(): Promise<void> {
   suite.check("D17b: wakil grup = alias tanpa UID; alias ber-UID tidak ikut",
     decD17b.legs.some((l) => l.pick_id === d17bTop) && !decD17b.legs.some((l) => l.pick_id === d17bTwin));
   dsDb3.close();
+
+  // --- D18: grup mt_ murni tanpa bukti kanonik ditahan saat terbit ----------
+  // Reproduksi mekanisme Real Madrid–Alavés (tiket resmi 29 Nov 2026,
+  // fx4_169f731cecaf09490fbc1ef4): pick terbit di baris katalog mt_
+  // (TheStats, feed mati — baris tidak pernah disegarkan) ber-UID
+  // kosong; fixture kanonik laga itu ADA di dataset (kickoff exact
+  // sebenarnya) dan kembar sm_-nya ter-alias ke UID itu, tetapi baris
+  // mt_ sendiri tidak punya alias (kickoff-nya meleset +23 jam, jauh
+  // di luar toleransi rantai tautan ±120 menit) dan tidak tertaut di
+  // fixture-links. resolvedUid pick = null → penjaga bukti buta →
+  // fallback lama mempertahankannya berdasar kickoff ledger yang basi.
+  const dsDb4 = new DatabaseSync(path.join(env.dataDir, "thestats_dataset.db"));
+  const putCanonical4 = (uid: string, kickoff: string | null): void => {
+    dsDb4.prepare(
+      `INSERT INTO canonical_fixtures
+         (fixture_uid, competition_id, kickoff_utc, kickoff_precision, state, created_at, updated_at)
+       VALUES (?, 'liga_berfeed', ?, 'exact', 'scheduled', ?, ?)`,
+    ).run(uid, kickoff, PUBLISH_NOW, PUBLISH_NOW);
+  };
+
+  // D18a = 2027-01-21: pola Madrid persis — mt_ ber-UID kosong, tanpa
+  // alias, tanpa baris kanonik; dataset TERBUKA (tabel identitas ada).
+  const d18aBad = publishFixture("mt_z1", "2027-01-21T19:00:00.000Z", "liga_berfeed", L1(0.9))[0];
+  db.prepare("UPDATE picks SET fixture_uid = NULL WHERE id = ?").run(d18aBad);
+  publishFixture("fx_z2", "2027-01-21T13:00:00.000Z", "liga_berfeed", L1(0.88));
+  publishFixture("fx_z3", "2027-01-21T14:00:00.000Z", "liga_berfeed", L1(0.86));
+  publishFixture("fx_z4", "2027-01-21T15:00:00.000Z", "liga_berfeed", L1(0.84));
+  const candD18a = fix4.selectFix4Candidates(db, "2027-01-21", undefined, "2027-01-21T07:10:00.000Z", { datasetDb: dsDb4 });
+  suite.eq("D18a: selektor saat terbit → 3 kandidat (grup mt_ tanpa bukti tertahan)", candD18a.length, 3);
+  suite.check("D18a: pick mt_ tanpa bukti tidak termasuk kandidat",
+    !candD18a.some((c) => c.pick_id === d18aBad));
+  const decD18a = fix4.generateFix4Ticket(db, "2027-01-21", "2027-01-21T07:10:00.000Z", { datasetDb: dsDb4 });
+  suite.eq("D18a: grup mt_ tanpa bukti → ABSTAIN", decD18a.status, "ABSTAIN");
+  suite.eq("D18a: kandidat layak = 3", decD18a.eligible_count, 3);
+  suite.check("D18a: leg mt_ tidak masuk hasil", !decD18a.legs.some((l) => l.pick_id === d18aBad));
+  suite.eq("D18a: nol tiket", countDate("fix4_tickets", "2027-01-21"), 0);
+
+  // D18b = 2027-01-23 (kontrol): mt_ yang PUNYA bukti kanonik (UID
+  // pick ter-resolusi ke baris kanonik scheduled, kickoff exact sama
+  // dengan ledger) → aturan tidak menembak; terbit seperti biasa.
+  const d18bMt = publishFixture("mt_z5", "2027-01-23T19:00:00.000Z", "liga_berfeed", L1(0.9), undefined, "uid-d18-ada")[0];
+  publishFixture("fx_z6", "2027-01-23T13:00:00.000Z", "liga_berfeed", L1(0.88));
+  publishFixture("fx_z7", "2027-01-23T14:00:00.000Z", "liga_berfeed", L1(0.86));
+  publishFixture("fx_z8", "2027-01-23T15:00:00.000Z", "liga_berfeed", L1(0.84));
+  putCanonical4("uid-d18-ada", "2027-01-23T19:00:00.000Z");
+  const decD18b = fix4.generateFix4Ticket(db, "2027-01-23", "2027-01-23T07:10:00.000Z", { datasetDb: dsDb4 });
+  suite.eq("D18b: mt_ berbukti kanonik → PUBLISHED", decD18b.status, "PUBLISHED");
+  suite.eq("D18b: kandidat layak = 4", decD18b.eligible_count, 4);
+  suite.check("D18b: leg mt_ berbukti masuk tiket", decD18b.legs.some((l) => l.pick_id === d18bMt));
+
+  // D18c = 2027-01-25 (kontrol): sm_ ber-UID kosong tanpa bukti
+  // kanonik — kelas cakupan dataset yang memang tidak mengimpor
+  // kompetisinya; fallback lama dipertahankan persis (bukan kelas
+  // mekanisme Madrid).
+  const d18cSm = publishFixture("sm_z1", "2027-01-25T13:00:00.000Z", "liga_berfeed", L1(0.9))[0];
+  db.prepare("UPDATE picks SET fixture_uid = NULL WHERE id = ?").run(d18cSm);
+  publishFixture("fx_z9", "2027-01-25T14:00:00.000Z", "liga_berfeed", L1(0.88));
+  publishFixture("fx_z10", "2027-01-25T15:00:00.000Z", "liga_berfeed", L1(0.86));
+  publishFixture("fx_z11", "2027-01-25T16:00:00.000Z", "liga_berfeed", L1(0.84));
+  const decD18c = fix4.generateFix4Ticket(db, "2027-01-25", "2027-01-25T07:10:00.000Z", { datasetDb: dsDb4 });
+  suite.eq("D18c: sm_ tanpa bukti → PUBLISHED (fallback lama)", decD18c.status, "PUBLISHED");
+  suite.check("D18c: leg sm_ tanpa bukti masuk tiket", decD18c.legs.some((l) => l.pick_id === d18cSm));
+
+  // D18d = 2027-01-27 (kontrol batas): grup CAMPURAN mt_ + sm_
+  // tertaut fixture-links, keduanya tanpa bukti kanonik. Grup punya
+  // baris dari katalog sm_ (baris kanonik katalog) → bukan grup mt_
+  // murni → tidak ditahan; wakil = pick berpeluang tertinggi (mt_).
+  fs.writeFileSync(
+    path.join(env.dataDir, "fixture-links.json"),
+    JSON.stringify({
+      links: [
+        { twin_id: "fd_9101", canonical_id: "sm_9101" },
+        { twin_id: "fd_9102", canonical_id: "sm_9102" },
+        { twin_id: "fd_9201", canonical_id: "sm_9201" },
+        { twin_id: "fd_9202", canonical_id: "sm_9202" },
+        { twin_id: "mt_zx", canonical_id: "sm_zx" },
+      ],
+    }),
+  );
+  const d18dMt = publishFixture("mt_zx", "2027-01-27T13:00:00.000Z", "liga_berfeed", L1(0.9))[0];
+  db.prepare("UPDATE picks SET fixture_uid = NULL WHERE id = ?").run(d18dMt);
+  const d18dSm = publishFixture("sm_zx", "2027-01-27T13:00:00.000Z", "liga_berfeed", DC1X(0.88))[0];
+  db.prepare("UPDATE picks SET fixture_uid = NULL WHERE id = ?").run(d18dSm);
+  publishFixture("fx_z12", "2027-01-27T14:00:00.000Z", "liga_berfeed", L1(0.86));
+  publishFixture("fx_z13", "2027-01-27T15:00:00.000Z", "liga_berfeed", L1(0.84));
+  publishFixture("fx_z14", "2027-01-27T16:00:00.000Z", "liga_berfeed", L1(0.82));
+  const decD18d = fix4.generateFix4Ticket(db, "2027-01-27", "2027-01-27T07:10:00.000Z", { datasetDb: dsDb4 });
+  suite.eq("D18d: grup campuran tertaut tanpa bukti → PUBLISHED", decD18d.status, "PUBLISHED");
+  suite.eq("D18d: kandidat layak = 4 grup", decD18d.eligible_count, 4);
+  suite.check("D18d: wakil grup = mt_ berpeluang tertinggi, sm_ segrup tidak ikut",
+    decD18d.legs.some((l) => l.pick_id === d18dMt) && !decD18d.legs.some((l) => l.pick_id === d18dSm));
+
+  // D18e = 2027-01-29: semantik pool murni TIDAK berubah — tanpa
+  // nowUtc, selektor tetap mengembalikan grup mt_ tanpa bukti;
+  // penahanan hanya penjaga saat penerbitan (nowUtc terisi).
+  const d18eMt = publishFixture("mt_z15", "2027-01-29T19:00:00.000Z", "liga_berfeed", L1(0.9))[0];
+  db.prepare("UPDATE picks SET fixture_uid = NULL WHERE id = ?").run(d18eMt);
+  publishFixture("fx_z16", "2027-01-29T13:00:00.000Z", "liga_berfeed", L1(0.88));
+  publishFixture("fx_z17", "2027-01-29T14:00:00.000Z", "liga_berfeed", L1(0.86));
+  publishFixture("fx_z18", "2027-01-29T15:00:00.000Z", "liga_berfeed", L1(0.84));
+  const candD18ePool = fix4.selectFix4Candidates(db, "2027-01-29", undefined, undefined, { datasetDb: dsDb4 });
+  suite.eq("D18e: seleksi tanpa nowUtc → 4 kandidat (pool utuh)", candD18ePool.length, 4);
+  suite.check("D18e: pick mt_ tetap di pool tanpa nowUtc", candD18ePool.some((c) => c.pick_id === d18eMt));
+  const candD18ePub = fix4.selectFix4Candidates(db, "2027-01-29", undefined, "2027-01-29T07:10:00.000Z", { datasetDb: dsDb4 });
+  suite.eq("D18e: seleksi dengan nowUtc → 3 kandidat (penjaga penerbitan)", candD18ePub.length, 3);
+
+  // D18f = 2027-01-31: dataset ABSEN total (datasetDb: null) — grup
+  // mt_ murni tetap tak terverifikasi dari sisi mana pun → ditahan.
+  // (Fallback lama untuk kelas ini persis lubang Madrid bila berkas
+  // dataset hilang di produksi.)
+  const d18fBad = publishFixture("mt_z19", "2027-01-31T19:00:00.000Z", "liga_berfeed", L1(0.9))[0];
+  db.prepare("UPDATE picks SET fixture_uid = NULL WHERE id = ?").run(d18fBad);
+  publishFixture("fx_z20", "2027-01-31T13:00:00.000Z", "liga_berfeed", L1(0.88));
+  publishFixture("fx_z21", "2027-01-31T14:00:00.000Z", "liga_berfeed", L1(0.86));
+  publishFixture("fx_z22", "2027-01-31T15:00:00.000Z", "liga_berfeed", L1(0.84));
+  const decD18f = fix4.generateFix4Ticket(db, "2027-01-31", "2027-01-31T07:10:00.000Z", { datasetDb: null });
+  suite.eq("D18f: dataset absen, grup mt_ murni → ABSTAIN", decD18f.status, "ABSTAIN");
+  suite.eq("D18f: kandidat layak = 3", decD18f.eligible_count, 3);
+  suite.check("D18f: leg mt_ tidak masuk hasil", !decD18f.legs.some((l) => l.pick_id === d18fBad));
+  dsDb4.close();
 
   settleFixtureEnv(env, suite.failedCount > 0);
   suite.finish();
