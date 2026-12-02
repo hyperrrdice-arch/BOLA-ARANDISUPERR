@@ -732,9 +732,25 @@ export interface MatchDetail {
 }
 
 export function getMatchDetail(matchId: string): MatchDetail | null {
-  const row = packagesDb()
+  let row = packagesDb()
     .prepare(`SELECT * FROM packages WHERE match_id = ? ORDER BY id DESC LIMIT 1`)
     .get(matchId) as Record<string, unknown> | undefined;
+  if (!row) {
+    // Kartu Jadwal/Analisa menautkan id baris yang tampil (mis. id
+    // katalog fd_), sementara paket analisis laga fisik yang sama bisa
+    // terbit di bawah id alias terverifikasi (mis. sm_): baca paket
+    // alias edisi terbaru sebelum menyatakan analisis belum tersedia
+    // (revisi PR #13 §3). Id persis selalu didahulukan — perilaku
+    // untuk laga berpaket sendiri tidak berubah.
+    const sibs = siblingsOf(matchId).filter((id) => id !== matchId);
+    if (sibs.length > 0) {
+      row = packagesDb()
+        .prepare(
+          `SELECT * FROM packages WHERE match_id IN (${tandaTanya(sibs.length)}) ORDER BY id DESC LIMIT 1`,
+        )
+        .get(...sibs) as Record<string, unknown> | undefined;
+    }
+  }
   if (!row) return null;
   const pkg = parsePackage(row);
   // Isolasi per bagian (brief §3C.5): paket = data inti dan tetap
@@ -1483,6 +1499,15 @@ function muatAliasBatch(
     for (const s of linkSiblingsOf(linkGroupsCache, id)) set.add(s);
     for (const s of dariStore.get(id) ?? []) set.add(s);
     siblingsById.set(id, [...set]);
+    // Grup fisik yang sama persis berlaku dari sudut id saudara mana
+    // pun (store: satu UID; file tautan: grup union-find) — isi juga
+    // untuk saudara yang belum diminta, supaya pembaca grup (paket
+    // alias, rekonsiliasi) tidak bergantung pada id mana yang kebetulan
+    // menjadi kunci entri. Panggilan langsung untuk id itu tetap
+    // menimpa dengan set-nya sendiri.
+    for (const s of set) {
+      if (!siblingsById.has(s)) siblingsById.set(s, [...set]);
+    }
   }
 }
 
@@ -2066,10 +2091,46 @@ export function listSchedule(dariUtc: string, sampaiUtc: string): JadwalItem[] {
       /* tabel katalog belum ada di DB ini */
     }
   }
+  // Konteks batch (Fix-6 butir 6) dimulai dari baris katalog: alias
+  // terverifikasi milik katalog menentukan paket mana yang boleh
+  // menempel pada laga katalog (lihat kueri paket di bawah). UID,
+  // sibling, baris dataset dan katalog untuk SELURUH id dimuat massal
+  // sesudah ketiga sumber masuk — menggantikan getMatchState +
+  // fixtureUidOf + jadwalUlangOf per item (N+1).
+  const ctx: KonteksBatch = {
+    uidById: new Map(),
+    siblingsById: new Map(),
+    datasetById: new Map(),
+    catalogById: new Map(),
+  };
+  muatAliasBatch([...byId.keys()], ctx.uidById, ctx.siblingsById);
+  const aliasTermuat = new Set(byId.keys());
+  const idAliasKatalog = new Set<string>();
+  for (const id of aliasTermuat) {
+    for (const s of ctx.siblingsById.get(id) ?? [id]) idAliasKatalog.add(s);
+  }
+
   const pkgById = new Map<string, PackageRow>();
-  const pkgRows = packagesDb()
-    .prepare(`${LATEST_PER_MATCH} WHERE p.kickoff_utc >= ? AND p.kickoff_utc < ?`)
-    .all(dariUtc, sampaiUtc) as Record<string, unknown>[];
+  // Paket dimuat lewat dua pintu dalam SATU statement: (a) kickoff
+  // beku paket di dalam jendela — jalur fallback laga tanpa katalog;
+  // (b) match_id adalah alias terverifikasi dari baris katalog di
+  // jendela, WALAU kickoff beku paketnya di luar jendela katalog
+  // (revisi PR #13 §3): analisis laga tidak boleh hilang dari kartu
+  // tanggal barunya hanya karena jadwal digeser sumber sesudah paket
+  // terbit. Keanggotaan tanggal tetap diputuskan katalog lewat
+  // rekonsiliasi di bawah — paket pintu (b) yang katalognya di luar
+  // jendela tidak memunculkan laga di jendela ini.
+  const pkgRows = (
+    idAliasKatalog.size > 0
+      ? packagesDb()
+          .prepare(
+            `${LATEST_PER_MATCH} WHERE (p.kickoff_utc >= ? AND p.kickoff_utc < ?) OR p.match_id IN (${tandaTanya(idAliasKatalog.size)})`,
+          )
+          .all(dariUtc, sampaiUtc, ...idAliasKatalog)
+      : packagesDb()
+          .prepare(`${LATEST_PER_MATCH} WHERE p.kickoff_utc >= ? AND p.kickoff_utc < ?`)
+          .all(dariUtc, sampaiUtc)
+  ) as Record<string, unknown>[];
   for (const r of pkgRows) {
     const pkg = parsePackage(r);
     pkgById.set(pkg.match_id, pkg);
@@ -2145,17 +2206,12 @@ export function listSchedule(dariUtc: string, sampaiUtc: string): JadwalItem[] {
     /* dataset tak tersedia */
   }
 
-  // Konteks batch (Fix-6 butir 6): UID, sibling, baris dataset dan
-  // katalog untuk SELURUH id di jendela dimuat massal — menggantikan
-  // getMatchState + fixtureUidOf + jadwalUlangOf per item (N+1).
-  const ctx: KonteksBatch = {
-    uidById: new Map(),
-    siblingsById: new Map(),
-    datasetById: new Map(),
-    catalogById: new Map(),
-  };
+  // Alias untuk entri non-katalog (fallback paket/dataset) yang belum
+  // diminta langsung pada pemuatan awal: muat sekarang supaya konteks
+  // batch lengkap seperti sebelumnya.
+  const sisaId = [...byId.keys()].filter((id) => !aliasTermuat.has(id));
+  if (sisaId.length > 0) muatAliasBatch(sisaId, ctx.uidById, ctx.siblingsById);
   const semuaId = [...byId.keys()];
-  muatAliasBatch(semuaId, ctx.uidById, ctx.siblingsById);
   const semuaSibling = new Set<string>();
   for (const id of semuaId) {
     for (const s of ctx.siblingsById.get(id) ?? [id]) semuaSibling.add(s);
@@ -2204,7 +2260,17 @@ export function listSchedule(dariUtc: string, sampaiUtc: string): JadwalItem[] {
   const nowMs = Date.now();
   const items: JadwalItem[] = [];
   for (const m of byId.values()) {
-    const pkg = pkgById.get(m.match_id) ?? null;
+    // Paket laga: milik entri ini sendiri bila ada; selain itu paket
+    // edisi terbaru (id terbesar) di antara alias terverifikasi satu
+    // grup fisik — deterministik untuk UID banyak alias, dan paket
+    // yang sama dengan yang dibaca Detail (revisi PR #13 §3).
+    let pkg = pkgById.get(m.match_id) ?? null;
+    if (!pkg) {
+      for (const s of ctx.siblingsById.get(m.match_id) ?? []) {
+        const sp = pkgById.get(s);
+        if (sp && (!pkg || sp.id > pkg.id)) pkg = sp;
+      }
+    }
     const keadaan = keadaanBatch(ctx, m.match_id, m.kickoff_utc, nowMs);
     let status: StatusTampil;
     if (keadaan) {
