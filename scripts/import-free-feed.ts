@@ -947,16 +947,21 @@ async function main() {
             } else {
               // Guard bridge (revisi PR #13 §2): jam katalog yang sama
               // saja TIDAK cukup untuk menulis lewat resolver. Periksa
-              // dulu UID alias yang sudah tercatat di KEDUA sisi, status,
-              // dan kickoff kanonik yang sudah diketahui:
+              // dulu UID alias yang sudah tercatat di KEDUA sisi, status
+              // katalog anchor, dan kickoff kanonik yang sudah diketahui:
               //  - alias fd_ dan alias anchor menunjuk UID berbeda →
               //    bridge ambigu (linkAlias akan memindahkan anchor
               //    dari UID lamanya) → tahan.
               //  - kanonik salah satu sisi sudah tahu jam yang berbeda
               //    → CSV yang hanya cocok dengan jam katalog anchor
               //    tidak boleh menurunkan jam kanonik itu → tahan.
-              //  - status terminal pada katalog anchor / state kanonik
-              //    → tahan.
+              //  - status terminal pada baris katalog anchor → tahan.
+              // State kanonik SENGAJA tidak menahan: hasil yang tiba
+              // lebih dulu di run yang sama membuat fixture kanonik
+              // 'finished', dan menautkan alias anchor ke UID yang
+              // identitasnya sudah terbukti (alias fd_ dikenal, jam
+              // sama) adalah alur sah D01 — yang ditahan hanya bridge
+              // yang ambigu atau yang akan menggerakkan jam kanonik.
               const uidFdB = identityTablesExist(ds) ? getUidForAlias(ds, "football-data", fdId) : null;
               const uidAnchorB = identityTablesExist(ds)
                 ? getUidForAlias(ds, sourceOfMatchId(anchorId), anchorId)
@@ -970,10 +975,6 @@ async function main() {
                 for (const u of new Set([uidFdB, uidAnchorB].filter((x): x is string => !!x))) {
                   const fxB = getFixtureByUid(ds, u);
                   if (!fxB) continue;
-                  if (TERMINAL_STATES.has(normalizeMatchStatus(fxB.state))) {
-                    holdBridge = "terminal_state";
-                    break;
-                  }
                   if (fxB.kickoff_utc && fxB.kickoff_utc !== strictB.kickoffUtc) {
                     holdBridge = "bridge_canonical_conflict";
                     break;
