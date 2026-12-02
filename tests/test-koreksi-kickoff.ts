@@ -28,6 +28,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
+  REPO_ROOT,
   Suite,
   createFixtureEnv,
   openRo,
@@ -560,6 +561,430 @@ function blokG(): void {
   settleFixtureEnv(env, suite.failedCount > 0);
 }
 
+// ===========================================================================
+// H — Revisi PR #13 butir 1: kegagalan penulisan parsial (fault injection
+// trigger RAISE(IGNORE) pada UPDATE kickoff kanonik) harus membuat
+// importer keluar NONNOL, cap sukses ingest TIDAK maju, transaksi katalog
+// rollback, dan rantai free-refresh berhenti sebelum marker sukses.
+// Replay sesudah fault dilepas menyembuhkan kedua store (ID/UID sama).
+// ===========================================================================
+function execDb(env: FixtureEnv, file: string, sql: string): void {
+  const db = new DatabaseSync(path.join(env.dataDir, file));
+  try {
+    db.exec(sql);
+  } finally {
+    db.close();
+  }
+}
+
+function markerIngest(env: FixtureEnv): string | null {
+  const db = openRo(env, "thestats_dataset.db");
+  try {
+    const r = db
+      .prepare(
+        "SELECT last_successful_ingest_utc FROM ingest_status WHERE source = 'football-data'",
+      )
+      .get() as { last_successful_ingest_utc: string | null } | undefined;
+    return r?.last_successful_ingest_utc ?? null;
+  } finally {
+    db.close();
+  }
+}
+
+const REFRESH_MARKER_KEY = "free_refresh_last_success_utc";
+
+function markerRefresh(env: FixtureEnv): string | null {
+  const db = openRo(env, "analysis_snapshots.db");
+  try {
+    const r = db
+      .prepare("SELECT value FROM meta WHERE key = ?")
+      .get(REFRESH_MARKER_KEY) as { value: string } | undefined;
+    return r?.value ?? null;
+  } finally {
+    db.close();
+  }
+}
+
+function blokH(): void {
+  console.log("\n[H] fault injection partial_write: exit nonnol, marker diam, replay menyembuhkan");
+  const env = buatEnv("kick-h");
+  // Persiapan rantai refresh asli: langkah selain importer = stub sukses,
+  // langkah importer = stub yang menjalankan importer ASLI repo ini.
+  const scriptsDir = path.join(env.root, "scripts");
+  fs.mkdirSync(scriptsDir, { recursive: true });
+  for (const nama of [
+    "build-team-canonical",
+    "build-fixture-links",
+    "calibrate-ratings",
+    "fit-global-offsets",
+    "build-canonical-telemetry",
+    "pick-slate",
+    "resolve-pick-outcomes",
+    "wal-checkpoint",
+  ]) {
+    fs.writeFileSync(path.join(scriptsDir, `${nama}.ts`), `console.log("[stub] ${nama} jalan");\n`);
+  }
+  fs.writeFileSync(
+    path.join(scriptsDir, "import-free-feed.ts"),
+    `import ${JSON.stringify(path.join(REPO_ROOT, "scripts", "import-free-feed.ts"))};\n`,
+  );
+  fs.symlinkSync(path.join(REPO_ROOT, "node_modules"), path.join(env.root, "node_modules"), "dir");
+
+  tulisFixtures(env, [csvRow("06/12/2026", "15:00")]);
+  const h1 = impor(env);
+  suite.check("H1 impor awal: exit 0", h1.res.code === 0, h1.res.stderr.slice(0, 200));
+  const uidH = kanonik(env, FD6)?.fixture_uid;
+  suite.check("H1 baseline: UID ada", !!uidH);
+  const markerAwal = markerIngest(env);
+  suite.check("H1 cap sukses ingest tercatat", !!markerAwal);
+
+  // Fault: UPDATE kickoff kanonik menuju 18:00 diabaikan diam-diam.
+  execDb(
+    env,
+    "thestats_dataset.db",
+    `CREATE TRIGGER trg_koreksi_partial
+     BEFORE UPDATE OF kickoff_utc ON canonical_fixtures
+     WHEN NEW.kickoff_utc = '${T18}'
+     BEGIN SELECT RAISE(IGNORE); END`,
+  );
+  tulisFixtures(env, [csvRow("06/12/2026", "18:00")]);
+  const gagal = runScript(env, "scripts/import-free-feed.ts", ["--fixtures", "--divs=E0"]);
+  suite.check("H2 fault: importer keluar NONNOL", gagal.code !== 0, `exit=${gagal.code}`);
+  suite.check(
+    "H2 fault: partial_write terlapor dengan jam kedua store",
+    (gagal.stdout + gagal.stderr).includes("partial_write"),
+    (gagal.stdout + gagal.stderr).slice(0, 300),
+  );
+  suite.eq("H2 fault: katalog rollback tetap 15:00", katalog(env, FD6)?.utc_date, T15);
+  suite.eq("H2 fault: kanonik tetap 15:00", kanonik(env, FD6)?.kickoff_utc, T15);
+  suite.eq("H2 fault: cap sukses ingest TIDAK maju", markerIngest(env), markerAwal);
+
+  // Rantai refresh: langkah importer gagal → marker sukses tidak ditulis.
+  tulisDb(env, "analysis_snapshots.db", "INSERT INTO meta (key, value) VALUES (?, ?)", [
+    REFRESH_MARKER_KEY,
+    "2026-11-20T00:00:00.000Z",
+  ]);
+  const rantai = runScript(env, "scripts/free-refresh.ts", [], {
+    PATH: `${path.join(REPO_ROOT, "node_modules", ".bin")}:${process.env.PATH ?? ""}`,
+  });
+  suite.check("H3 rantai: free-refresh keluar NONNOL", rantai.code !== 0, `exit=${rantai.code}`);
+  suite.check(
+    "H3 rantai: berhenti di langkah import-free-feed",
+    rantai.stdout.includes("KEGAGALAN di langkah import-free-feed"),
+    rantai.stdout.slice(0, 400),
+  );
+  suite.check(
+    "H3 rantai: marker sukses refresh tidak ditulis",
+    !rantai.stdout.includes("marker refresh sukses:"),
+  );
+  suite.eq("H3 rantai: marker lama utuh", markerRefresh(env), "2026-11-20T00:00:00.000Z");
+
+  // Fault dilepas → replay input yang sama menyembuhkan kedua store.
+  execDb(env, "thestats_dataset.db", "DROP TRIGGER trg_koreksi_partial");
+  const h4 = impor(env);
+  suite.check("H4 replay: exit 0", h4.res.code === 0, h4.res.stderr.slice(0, 200));
+  suite.eq("H4 replay: schedule_updated = 1", h4.tally.fixtures.schedule_updated, 1);
+  suite.eq("H4 replay: katalog 18:00", katalog(env, FD6)?.utc_date, T18);
+  const kanH4 = kanonik(env, FD6);
+  suite.eq("H4 replay: kanonik 18:00", kanH4?.kickoff_utc, T18);
+  suite.eq("H4 replay: UID tetap sama", kanH4?.fixture_uid, uidH);
+  suite.eq("H4 replay: katalog tetap 1 baris", jumlahBaris(env, "upcoming_fixtures.db", "upcoming_fixtures"), 1);
+  suite.eq("H4 replay: kanonik tetap 1 baris", jumlahBaris(env, "thestats_dataset.db", "canonical_fixtures"), 1);
+  suite.check(
+    "H4 replay: cap sukses ingest maju",
+    markerIngest(env) !== null && markerIngest(env) !== markerAwal,
+    `marker=${markerIngest(env)} awal=${markerAwal}`,
+  );
+
+  const h5 = impor(env);
+  suite.eq("H5 rerun bersih: 0 koreksi tambahan", h5.tally.fixtures.schedule_updated, 0);
+  suite.eq("H5 rerun bersih: schedule_unchanged = 1", h5.tally.fixtures.schedule_unchanged, 1);
+
+  // Kontrol: konflik sumber yang ditahan SEBELUM perubahan tetap exit 0.
+  tulisDb(
+    env,
+    "upcoming_fixtures.db",
+    `INSERT INTO upcoming_fixtures (match_id, competition_id, competition_name, competition_country,
+       utc_date, status, home_team_id, home_team_name, away_team_id, away_team_name, fetched_utc)
+     VALUES ('sm_4242', 'E0', 'English Premier League', 'England', ?, 'scheduled',
+       'tm_arsenal', 'Arsenal', 'tm_chelsea', 'Chelsea', '2026-11-19T00:00:00.000Z')`,
+    [T20],
+  );
+  tulisDb(
+    env,
+    "thestats_dataset.db",
+    `INSERT INTO fixture_aliases (source, source_match_id, fixture_uid, match_basis, first_seen_utc, last_seen_utc)
+     VALUES ('sportmonks', 'sm_4242', ?, 'catalog_bridge', '2026-11-19T00:00:00.000Z', '2026-11-19T00:00:00.000Z')`,
+    [uidH],
+  );
+  tulisFixtures(env, [csvRow("06/12/2026", "15:00")]);
+  const h6 = impor(env);
+  suite.check("H6 kontrol konflik sumber: exit tetap 0", h6.res.code === 0, `exit=${h6.res.code}`);
+  suite.eq("H6 kontrol: schedule_conflict = 1", h6.tally.fixtures.schedule_conflict, 1);
+  suite.eq("H6 kontrol: katalog tetap 18:00", katalog(env, FD6)?.utc_date, T18);
+  suite.eq("H6 kontrol: kanonik tetap 18:00", kanonik(env, FD6)?.kickoff_utc, T18);
+
+  settleFixtureEnv(env, suite.failedCount > 0);
+}
+
+// ===========================================================================
+// I — Revisi PR #13 butir 2: jalur bridge tidak boleh menurunkan jam
+// kanonik yang sudah dikenal, tidak boleh memindahkan alias antar-UID,
+// payload satu kunci dua jam = konflik tanpa write, observasi identik
+// di-dedupe, dan registrasi UID warisan (jam sama, UID belum terbukti)
+// tetap berjalan lewat resolver.
+// ===========================================================================
+function aliasUid(env: FixtureEnv, source: string, sourceMatchId: string): string | null {
+  const db = openRo(env, "thestats_dataset.db");
+  try {
+    const r = db
+      .prepare("SELECT fixture_uid FROM fixture_aliases WHERE source = ? AND source_match_id = ?")
+      .get(source, sourceMatchId) as { fixture_uid: string } | undefined;
+    return r?.fixture_uid ?? null;
+  } finally {
+    db.close();
+  }
+}
+
+function tanamKatalogSm(env: FixtureEnv, matchId: string, kickoffUtc: string): void {
+  tulisDb(
+    env,
+    "upcoming_fixtures.db",
+    `INSERT INTO upcoming_fixtures (match_id, competition_id, competition_name, competition_country,
+       utc_date, status, home_team_id, home_team_name, away_team_id, away_team_name, fetched_utc)
+     VALUES (?, 'E0', 'English Premier League', 'England', ?, 'scheduled',
+       'tm_arsenal', 'Arsenal', 'tm_chelsea', 'Chelsea', '2026-11-19T00:00:00.000Z')`,
+    [matchId, kickoffUtc],
+  );
+}
+
+function tanamKanonik(
+  env: FixtureEnv,
+  uid: string,
+  kickoffUtc: string,
+  aliases: [string, string][],
+): void {
+  tulisDb(
+    env,
+    "thestats_dataset.db",
+    `INSERT INTO canonical_fixtures (fixture_uid, competition_id, season, home_cid, away_cid,
+       home_name, away_name, kickoff_utc, kickoff_precision, state, created_at, updated_at)
+     VALUES (?, 'E0', '2026-2027', 'tm_arsenal', 'tm_chelsea',
+       'Arsenal', 'Chelsea', ?, 'exact', 'scheduled', '2026-11-19T00:00:00.000Z', '2026-11-19T00:00:00.000Z')`,
+    [uid, kickoffUtc],
+  );
+  for (const [source, mid] of aliases) {
+    tulisDb(
+      env,
+      "thestats_dataset.db",
+      `INSERT INTO fixture_aliases (source, source_match_id, fixture_uid, match_basis, first_seen_utc, last_seen_utc)
+       VALUES (?, ?, ?, 'catalog_bridge', '2026-11-19T00:00:00.000Z', '2026-11-19T00:00:00.000Z')`,
+      [source, mid, uid],
+    );
+  }
+}
+
+function blokI(): void {
+  console.log("\n[I] bridge: jam kanonik + UID alias dilindungi; payload ganda; warisan UID");
+
+  // I1 — Kanonik sudah 18:00; CSV hanya cocok dengan anchor katalog 15:00.
+  const env1 = buatEnv("kick-i1");
+  tanamKatalogSm(env1, "sm_777", T15);
+  tanamKanonik(env1, "fx_bridge_a", T18, [
+    ["sportmonks", "sm_777"],
+    ["football-data", FD6],
+  ]);
+  tulisFixtures(env1, [csvRow("06/12/2026", "15:00")]);
+  const i1 = impor(env1);
+  suite.check("I1 bridge: exit 0", i1.res.code === 0, i1.res.stderr.slice(0, 200));
+  suite.eq("I1 kanonik TIDAK turun: tetap 18:00", kanonik(env1, FD6)?.kickoff_utc, T18);
+  suite.check(
+    "I1 bridge ditahan tercatat sebagai konflik",
+    (i1.tally.fixtures.schedule_conflict ?? 0) >= 1,
+    `conflict=${i1.tally.fixtures.schedule_conflict}`,
+  );
+  suite.eq(
+    "I1 alasan bridge_canonical_conflict tercatat",
+    i1.tally.fixtures.schedule_events?.find((e) => e.source_match_id === FD6)?.reason,
+    "bridge_canonical_conflict",
+  );
+  suite.eq("I1 alias sm_777 tetap di UID A", aliasUid(env1, "sportmonks", "sm_777"), "fx_bridge_a");
+  settleFixtureEnv(env1, suite.failedCount > 0);
+
+  // I2 — Anchor menunjuk UID A, alias fd_ menunjuk UID B, jam sama:
+  // alias anchor TIDAK boleh pindah ke B.
+  const env2 = buatEnv("kick-i2");
+  tanamKatalogSm(env2, "sm_777", T15);
+  tanamKanonik(env2, "fx_bridge_a", T15, [["sportmonks", "sm_777"]]);
+  tanamKanonik(env2, "fx_bridge_b", T15, [["football-data", FD6]]);
+  tulisFixtures(env2, [csvRow("06/12/2026", "15:00")]);
+  const i2 = impor(env2);
+  suite.check("I2 bridge: exit 0", i2.res.code === 0, i2.res.stderr.slice(0, 200));
+  suite.eq("I2 alias anchor tetap di UID A", aliasUid(env2, "sportmonks", "sm_777"), "fx_bridge_a");
+  suite.eq("I2 alias fd_ tetap di UID B", aliasUid(env2, "football-data", FD6), "fx_bridge_b");
+  suite.eq(
+    "I2 alasan bridge_uid_conflict tercatat",
+    i2.tally.fixtures.schedule_events?.find((e) => e.source_match_id === FD6)?.reason,
+    "bridge_uid_conflict",
+  );
+  settleFixtureEnv(env2, suite.failedCount > 0);
+
+  // I3 — Satu payload, satu kunci sumber, dua jam valid berbeda:
+  // konflik tanpa write jadwal; replay tidak menumpuk koreksi.
+  const env3 = buatEnv("kick-i3");
+  tulisFixtures(env3, [csvRow("06/12/2026", "15:00")]);
+  impor(env3);
+  tulisFixtures(env3, [csvRow("06/12/2026", "18:00"), csvRow("06/12/2026", "20:00")]);
+  const i3 = impor(env3);
+  suite.check("I3 payload ganda: exit 0", i3.res.code === 0, i3.res.stderr.slice(0, 200));
+  suite.eq("I3 payload ganda: 0 koreksi", i3.tally.fixtures.schedule_updated, 0);
+  suite.check(
+    "I3 payload ganda: konflik tercatat",
+    (i3.tally.fixtures.schedule_conflict ?? 0) >= 1,
+    `conflict=${i3.tally.fixtures.schedule_conflict}`,
+  );
+  suite.eq(
+    "I3 alasan payload_time_conflict tercatat",
+    i3.tally.fixtures.schedule_events?.find((e) => e.source_match_id === FD6)?.reason,
+    "payload_time_conflict",
+  );
+  suite.eq("I3 katalog tetap 15:00 (tanpa write jadwal)", katalog(env3, FD6)?.utc_date, T15);
+  suite.eq("I3 kanonik tetap 15:00", kanonik(env3, FD6)?.kickoff_utc, T15);
+  const i3b = impor(env3);
+  suite.eq("I3 replay payload ganda: tetap 0 koreksi", i3b.tally.fixtures.schedule_updated, 0);
+  suite.eq("I3 replay: katalog tetap 15:00", katalog(env3, FD6)?.utc_date, T15);
+  settleFixtureEnv(env3, suite.failedCount > 0);
+
+  // I4 — Observasi identik ganda dalam satu payload di-dedupe.
+  const env4 = buatEnv("kick-i4");
+  tulisFixtures(env4, [csvRow("06/12/2026", "15:00"), csvRow("06/12/2026", "15:00")]);
+  const i4 = impor(env4);
+  suite.check("I4 dedupe: exit 0", i4.res.code === 0, i4.res.stderr.slice(0, 200));
+  suite.eq("I4 dedupe: inserted = 1", i4.tally.fixtures.inserted, 1);
+  suite.eq("I4 dedupe: duplikat tidak dihitung unchanged", i4.tally.fixtures.schedule_unchanged, 0);
+  suite.eq("I4 dedupe: 0 konflik", i4.tally.fixtures.schedule_conflict, 0);
+  suite.eq("I4 katalog 1 baris", jumlahBaris(env4, "upcoming_fixtures.db", "upcoming_fixtures"), 1);
+  suite.eq("I4 kanonik 1 baris", jumlahBaris(env4, "thestats_dataset.db", "canonical_fixtures"), 1);
+  settleFixtureEnv(env4, suite.failedCount > 0);
+
+  // I5 — Warisan: baris fd_ lama TANPA alias. Perubahan jam saat UID
+  // belum terbukti tetap ditahan; jam yang sama harus meregistrasi UID.
+  const env5 = buatEnv("kick-i5");
+  tulisDb(
+    env5,
+    "upcoming_fixtures.db",
+    `INSERT INTO upcoming_fixtures (match_id, competition_id, competition_name, competition_country,
+       utc_date, status, home_team_id, home_team_name, away_team_id, away_team_name, fetched_utc)
+     VALUES (?, 'E0', 'English Premier League', 'England', ?, 'scheduled',
+       'tm_arsenal', 'Arsenal', 'tm_chelsea', 'Chelsea', '2026-11-19T00:00:00.000Z')`,
+    [FD6, T15],
+  );
+  tulisFixtures(env5, [csvRow("06/12/2026", "18:00")]);
+  const i5a = impor(env5);
+  suite.eq(
+    "I5 jam berubah + UID belum terbukti: ditahan (uid_unproven)",
+    i5a.tally.fixtures.schedule_events?.find((e) => e.source_match_id === FD6)?.reason,
+    "uid_unproven",
+  );
+  suite.eq("I5 katalog tetap 15:00", katalog(env5, FD6)?.utc_date, T15);
+  suite.eq("I5 kanonik belum terbit", kanonik(env5, FD6), null);
+  tulisFixtures(env5, [csvRow("06/12/2026", "15:00")]);
+  const i5b = impor(env5);
+  suite.check("I5 registrasi warisan: exit 0", i5b.res.code === 0, i5b.res.stderr.slice(0, 200));
+  suite.eq("I5 registrasi warisan: 0 konflik", i5b.tally.fixtures.schedule_conflict, 0);
+  const kanI5 = kanonik(env5, FD6);
+  suite.check("I5 UID warisan teregistrasi lewat resolver", !!kanI5?.fixture_uid);
+  suite.eq("I5 kanonik warisan: 15:00", kanI5?.kickoff_utc, T15);
+  settleFixtureEnv(env5, suite.failedCount > 0);
+}
+
+// ===========================================================================
+// J — Revisi PR #13 butir 3: pada tanggal WIB baru yang SEMPIT paket
+// alias harus tetap menempel pada kartu (kickoff beku paket di luar
+// jendela katalog), href kartu (id fd_) harus membuka Detail berisi
+// analisis, dan satu UID banyak alias memilih paket deterministik.
+// ===========================================================================
+interface HasilDetail {
+  found: boolean;
+  pkg_id: number | null;
+  pkg_match_id: string | null;
+}
+
+function probeDetail(env: FixtureEnv, matchId: string): HasilDetail {
+  const res = runScript(env, "tests/helpers/koreksi-detail-probe.ts", [matchId]);
+  const line = res.stdout.split("\n").find((l) => l.startsWith("PROBE_JSON "));
+  if (!line) {
+    throw new Error(`detail probe gagal (exit=${res.code}): ${res.stdout} ${res.stderr}`);
+  }
+  return JSON.parse(line.slice("PROBE_JSON ".length)) as HasilDetail;
+}
+
+function blokJ(): void {
+  console.log("\n[J] adapter: paket alias di jendela sempit + tautan Detail + determinisme multi-alias");
+  const env = buatEnv("kick-j");
+  tulisFixtures(env, [csvRow("06/12/2026", "15:00")]);
+  impor(env);
+  const uidJ = kanonik(env, FD6)?.fixture_uid;
+  suite.check("J0 baseline: UID ada", !!uidJ);
+  tulisDb(env, "upcoming_fixtures.db", "UPDATE upcoming_fixtures SET utc_date = ? WHERE match_id = ?", [T18, FD6]);
+  tulisDb(
+    env,
+    "thestats_dataset.db",
+    `INSERT INTO fixture_aliases (source, source_match_id, fixture_uid, match_basis, first_seen_utc, last_seen_utc)
+     VALUES ('sportmonks', 'sm_999', ?, 'catalog_bridge', '2026-11-19T00:00:00.000Z', '2026-11-19T00:00:00.000Z')`,
+    [uidJ],
+  );
+  const pkgId = tanamPaket(env, "sm_999", T15);
+
+  const grup = (items: ItemJadwal[]) =>
+    items.filter((i) => i.fixture_uid === uidJ || i.match_id === FD6 || i.match_id === "sm_999");
+  const [w6, w7, lebar] = probeJadwal(env, [WIB_6DES, WIB_7DES, LEBAR]);
+  suite.eq("J tanggal WIB lama: grup kosong", grup(w6).length, 0);
+  const g7 = grup(w7);
+  suite.eq("J rentang satu hari (WIB 7 Des): tepat satu baris", g7.length, 1);
+  suite.eq("J rentang satu hari: jam katalog 18:00 UTC", g7[0]?.kickoff_utc, T18);
+  suite.eq("J rentang satu hari: paket alias TETAP menempel", g7[0]?.package_id, pkgId);
+  const gLebar = grup(lebar);
+  suite.eq("J rentang lebar: tepat satu baris", gLebar.length, 1);
+  suite.eq("J rentang lebar: jam katalog 18:00 UTC", gLebar[0]?.kickoff_utc, T18);
+  suite.eq("J rentang lebar: paket alias menempel", gLebar[0]?.package_id, pkgId);
+
+  // Ikuti href kartu Analisa: id pada kartu adalah id katalog fd_.
+  const hrefId = g7[0]?.match_id;
+  suite.eq("J href kartu memakai id katalog fd_", hrefId, FD6);
+  const detail = probeDetail(env, hrefId ?? FD6);
+  suite.check("J Detail dari href kartu: analisis DITEMUKAN", detail.found);
+  suite.eq("J Detail membaca paket yang ditampilkan kartu", detail.pkg_id, pkgId);
+  suite.eq("J Detail: paket milik alias sm_999", detail.pkg_match_id, "sm_999");
+
+  // Satu UID, banyak alias berpaket: pilihan paket deterministik —
+  // paket edisi terbaru (id terbesar) di antara alias terverifikasi,
+  // konsisten antara kartu dan Detail, stabil antar-probe.
+  tulisDb(
+    env,
+    "thestats_dataset.db",
+    `INSERT INTO fixture_aliases (source, source_match_id, fixture_uid, match_basis, first_seen_utc, last_seen_utc)
+     VALUES ('thestats', 'mt_777', ?, 'catalog_bridge', '2026-11-19T00:00:00.000Z', '2026-11-19T00:00:00.000Z')`,
+    [uidJ],
+  );
+  const pkgId2 = tanamPaket(env, "mt_777", T15);
+  suite.check("J multi-alias: paket kedua terbit dengan id lebih besar", pkgId2 > pkgId);
+  const grup2 = (items: ItemJadwal[]) =>
+    items.filter(
+      (i) => i.fixture_uid === uidJ || i.match_id === FD6 || i.match_id === "sm_999" || i.match_id === "mt_777",
+    );
+  const [w7a] = probeJadwal(env, [WIB_7DES]);
+  const [w7b, lebar2] = probeJadwal(env, [WIB_7DES, LEBAR]);
+  suite.eq("J multi-alias: rentang satu hari tepat satu baris", grup2(w7a).length, 1);
+  suite.eq("J multi-alias: paket deterministik = edisi terbaru alias", grup2(w7a)[0]?.package_id, pkgId2);
+  suite.eq("J multi-alias: probe ulang memberi paket yang sama", grup2(w7b)[0]?.package_id, pkgId2);
+  suite.eq("J multi-alias: rentang lebar paket yang sama", grup2(lebar2)[0]?.package_id, pkgId2);
+  const detail2 = probeDetail(env, FD6);
+  suite.eq("J multi-alias: Detail konsisten dengan kartu", detail2.pkg_id, pkgId2);
+
+  settleFixtureEnv(env, suite.failedCount > 0);
+}
+
 async function main(): Promise<void> {
   blokA();
   blokB();
@@ -568,6 +993,9 @@ async function main(): Promise<void> {
   blokE();
   blokF();
   blokG();
+  blokH();
+  blokI();
+  blokJ();
   suite.finish();
 }
 
