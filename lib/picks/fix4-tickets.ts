@@ -104,6 +104,22 @@
 //    writable (yang menjalankan backfill legacy saat dibuka) hanya
 //    dipakai bila keputusan baru perlu dibuat. Cek ulang keputusan di
 //    dalam transaksi tulis dipertahankan.
+//  - PENJAGA BUKTI KOSONG (kasus Real Madrid–Alavés 29 Nov 2026, tes
+//    D18): tiket resmi hari itu memuat leg Real Madrid dari baris
+//    katalog mt_ (TheStats) ber-UID kosong dan tanpa alias dataset —
+//    fixture kanonik laga itu ADA di dataset (kickoff exact
+//    sebenarnya 28 Nov 20:00Z) dan kembar sm_/fd_-nya ter-alias ke
+//    UID itu, tetapi baris mt_ tidak terjangkau penjaga R2 karena
+//    kickoff-nya meleset +23 jam (di luar toleransi rantai tautan
+//    ±120 menit) sehingga alias tidak pernah terbentuk; laga aslinya
+//    sudah selesai (kalah 1-2) sebelum cutoff, tetapi kickoff ledger
+//    masih masa depan → leg terbit. Aturan baru, sengaja sempit:
+//    saat penerbitan (nowUtc terisi), grup laga fisik tanpa bukti
+//    kanonik sama sekali yang SELURUH barisnya baris mt_ ditahan.
+//    Grup campuran / berbaris sm_/fd_ tanpa bukti tetap fallback
+//    lama — ketiadaan baris kanonik bagi kompetisi yang tidak
+//    diimpor dataset adalah celah cakupan, bukan kelas kegagalan
+//    ini; seleksi tanpa nowUtc (semantik pool) tidak berubah.
 // ============================================================================
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -366,6 +382,13 @@ function openDatasetEvidenceDb(): DatabaseSync | null {
  * Batas kanonik dihitung per GRUP laga fisik (D17): kickoff kanonik
  * 'exact' paling awal dari semua alias segrup, sehingga alias terpilih
  * yang tidak punya UID tetap terikat bukti kanonik grupnya.
+ *
+ * Penjaga bukti kosong (D18): bila `nowUtc` diberikan, grup laga
+ * fisik yang tidak punya bukti kanonik sama sekali (tidak ada baris
+ * anggota yang ter-resolusi ke baris fixture kanonik) DAN seluruh
+ * barisnya baris mt_ (TheStats) ditahan — kelas kegagalan tiket
+ * 29 Nov 2026 (leg Real Madrid dari baris mt_ basi tanpa alias).
+ * Grup berbaris sm_/fd_ tanpa bukti tidak ditahan (fallback lama).
  */
 /**
  * Hasil seleksi internal generator: kandidat layak + batas kickoff
@@ -496,6 +519,21 @@ function selectFix4CandidatesInternal(
     if (prev === undefined || kMs < prev) groupCanonicalBoundMs.set(root, kMs);
   });
 
+  // Bukti kanonik per GRUP + komposisi sumber grup (D18): sebuah grup
+  // "berbukti" bila SATU saja baris anggotanya ter-resolusi ke baris
+  // fixture kanonik yang benar-benar ada di dataset; grup "mt_ murni"
+  // bila SEMUA baris anggotanya berawalan mt_ (feed TheStats).
+  const groupHasCanonicalEvidence = new Map<number, boolean>();
+  const groupAllMt = new Map<number, boolean>();
+  rows.forEach((r, i) => {
+    const root = find(i);
+    const uid = resolvedUid(r);
+    if (uid && evidence?.canonicalByUid.has(uid)) {
+      groupHasCanonicalEvidence.set(root, true);
+    }
+    groupAllMt.set(root, (groupAllMt.get(root) ?? true) && r.match_id.startsWith("mt_"));
+  });
+
   // Batas kickoff penerbitan per kandidat (F1 + D17): waktu yang lebih
   // awal antara kickoff yang tersimpan di pick dan batas kanonik
   // grupnya. Grup tanpa bukti kanonik → kickoff ledger. Batas ini yang
@@ -552,6 +590,34 @@ function selectFix4CandidatesInternal(
         }
       }
     });
+
+    // Penjaga bukti kosong (D18 — kasus Real Madrid–Alavés, tiket
+    // resmi 29 Nov 2026): grup yang TIDAK punya bukti kanonik sama
+    // sekali dan seluruh barisnya baris mt_ ditahan saat penerbitan.
+    // Baris mt_ adalah baris katalog TheStats yang tidak pernah
+    // disegarkan lagi; kickoff-nya terbukti bisa meleset jauh (kasus
+    // Madrid +23 jam dari kembar sm_-nya — jauh di luar toleransi
+    // rantai tautan ±120 menit, jadi alias dataset tidak pernah
+    // terbentuk dan penjaga R2 di atas buta total: resolvedUid null,
+    // satu-satunya jangkar tinggal kickoff ledger yang basi). Grup
+    // dengan SATU saja baris sm_/fd_ TIDAK ditahan aturan ini: baris
+    // itu baris kanonik katalog, dan ketiadaan baris kanonik dataset
+    // bagi kompetisi yang memang tidak diimpor dataset adalah celah
+    // cakupan biasa — fallback lama berlaku (kontrol D18c/D18d).
+    // Hanya penjaga saat penerbitan: seleksi tanpa nowUtc (semantik
+    // pool murni) tidak berubah (kontrol D18e).
+    if (nowMs !== null) {
+      rows.forEach((r, i) => {
+        const root = find(i);
+        if (heldRoots.has(root)) return;
+        if (groupHasCanonicalEvidence.get(root)) return;
+        if (!groupAllMt.get(root)) return;
+        heldRoots.set(root, "tanpa bukti kanonik — grup hanya baris mt_ (TheStats) tak tertaut");
+        console.log(
+          `fix4: laga ${r.match_id} ditahan — tanpa bukti kanonik, grup hanya baris mt_ tak tertaut`,
+        );
+      });
+    }
   }
 
   const seenFixture = new Set<number>();
