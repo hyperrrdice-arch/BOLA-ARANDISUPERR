@@ -2243,8 +2243,14 @@ export function listSchedule(dariUtc: string, sampaiUtc: string): JadwalItem[] {
     if (katalogId === null) continue;
     const target = katalogId !== mid ? byId.get(katalogId) : undefined;
     if (target) {
-      const pkg = pkgById.get(mid);
-      if (pkg && !pkgById.has(katalogId)) pkgById.set(katalogId, pkg);
+      // pkgById SENGAJA tidak disalin ke kunci katalog (revisi lanjutan
+      // PR #13 regresi 1): paket tetap terindeks dengan ID sumbernya,
+      // supaya pemilihan paket di perakitan item memakai aturan yang
+      // sama dengan Detail — ID persis lebih dulu, lalu ID paket
+      // tertinggi dari alias terverifikasi. Penyalinan alias pertama
+      // yang diproses membuat fallback ID tertinggi tidak pernah
+      // berjalan dan kartu bisa menampilkan edisi yang berbeda dari
+      // Detail untuk laga fisik yang sama.
       if (!target.dariKatalog) {
         const kat = ctx.catalogById.get(katalogId)!;
         target.kickoff_utc = kat.utc_date;
