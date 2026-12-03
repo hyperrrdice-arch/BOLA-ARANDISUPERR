@@ -47,6 +47,7 @@ import {
   preMatchBooks,
   closingBook,
   hasBothClosingBooks,
+  strictFixtureKickoffUtc,
   teamSlug,
   yyyymmdd,
   type FdRawRow,
@@ -61,7 +62,12 @@ import {
 import {
   applyResultObservation,
   ensureIdentitySchema,
+  getAliasesForUid,
+  getFixtureByUid,
+  getUidForAlias,
+  identityTablesExist,
   linkAlias,
+  normalizeMatchStatus,
   resolveFixtureIdentity,
   sourceOfMatchId,
   type ObservationOutcome,
@@ -411,7 +417,18 @@ async function main() {
     );
     if (resolved.kind === "ambiguous") return;
     if (anchorCatalogId && anchorCatalogId !== fdId) {
-      linkAlias(ds, resolved.fixtureUid, sourceOfMatchId(anchorCatalogId), anchorCatalogId, "catalog_bridge", nowIso);
+      // Anchor yang SUDAH terbukti di UID lain tidak pernah dipindahkan
+      // oleh registrasi ini (revisi lanjutan PR #13 regresi 2): tautan
+      // anchor hanya ditulis bila anchor belum terikat, atau UID hasil
+      // resolver persis UID anchor yang sudah terbukti. Guard bridge di
+      // loop utama menahan kasus bertentangan lebih dulu dengan alasan
+      // tercatat; pemeriksaan di sini pagar terakhir semua pemanggil.
+      const anchorUidExisting = identityTablesExist(ds)
+        ? getUidForAlias(ds, sourceOfMatchId(anchorCatalogId), anchorCatalogId)
+        : null;
+      if (!anchorUidExisting || anchorUidExisting === resolved.fixtureUid) {
+        linkAlias(ds, resolved.fixtureUid, sourceOfMatchId(anchorCatalogId), anchorCatalogId, "catalog_bridge", nowIso);
+      }
     }
   };
 
@@ -604,12 +621,276 @@ async function main() {
   }
 
   // ================= FIXTURE + ODDS PRA-LAGA =================
-  const fixtureSummary = { parsed: 0, inserted: 0, bridged: 0, already: 0, outOfScope: 0, invalid: 0 };
+  interface ScheduleEvent {
+    source_match_id: string;
+    fixture_uid: string | null;
+    old_kickoff_utc: string | null;
+    new_kickoff_utc: string | null;
+    outcome: "updated" | "unchanged" | "conflict";
+    reason: string | null;
+  }
+  const fixtureSummary = {
+    parsed: 0,
+    inserted: 0,
+    bridged: 0,
+    already: 0,
+    outOfScope: 0,
+    invalid: 0,
+    schedule_updated: 0,
+    schedule_unchanged: 0,
+    schedule_conflict: 0,
+    schedule_events: [] as ScheduleEvent[],
+  };
+
+  // ================= KOREKSI KICKOFF (audit §3) =================
+  // Cabang fixture-yang-sudah-ada dulu hanya mendaftarkan identitas:
+  // resolver menggerakkan canonical_fixtures.kickoff_utc tetapi katalog
+  // upcoming_fixtures.utc_date tidak pernah ditulis, sehingga Jadwal
+  // tetap menampilkan jam lama. Jalur koreksi di bawah ini TERARAH (bukan
+  // UPSERT umum): satu-satunya kolom katalog yang ditulis adalah
+  // utc_date (+ fetched_utc sebagai cap konfirmasi baris itu), dan hanya
+  // bila seluruh guard otoritas lolos. Guard berjalan SEBELUM
+  // registerFixtureIdentity karena panggilan resolver itulah yang
+  // menggerakkan kickoff kanonik. Koreksi yang ditahan adalah KEPUTUSAN
+  // (tercatat + alasan), bukan kegagalan run: exit tetap 0 dan marker
+  // sukses refresh tetap boleh maju; kegagalan teknis tetap throw.
+  const TERMINAL_STATES = new Set(["live", "finished", "cancelled", "postponed"]);
+  const getCatalogFixtureRow = up.prepare(
+    "SELECT match_id, competition_id, utc_date, status FROM upcoming_fixtures WHERE match_id = ?",
+  );
+  const updCatalogKickoff = up.prepare(
+    "UPDATE upcoming_fixtures SET utc_date = ?, fetched_utc = ? WHERE match_id = ? AND utc_date = ?",
+  );
+  type CatalogRow = {
+    match_id: string;
+    competition_id: string | null;
+    utc_date: string;
+    status: string | null;
+  };
+  const catalogRowOf = (matchId: string): CatalogRow | null =>
+    (getCatalogFixtureRow.get(matchId) as unknown as CatalogRow | undefined) ?? null;
+
+  const canonicalOfFd = (
+    fdId: string,
+  ): { uid: string | null; fx: ReturnType<typeof getFixtureByUid> } => {
+    if (!identityTablesExist(ds)) return { uid: null, fx: null };
+    const uid = getUidForAlias(ds, "football-data", fdId);
+    if (!uid) return { uid: null, fx: null };
+    return { uid, fx: getFixtureByUid(ds, uid) };
+  };
+
+  interface ScheduleDecision {
+    outcome: "updated" | "unchanged" | "conflict";
+    reason: string | null;
+    uid: string | null;
+    oldKickoffUtc: string | null;
+    newKickoffUtc: string | null;
+  }
+
+  /**
+   * Keputusan koreksi untuk satu fixture fd_ yang sudah ada. Membaca
+   * KEDUA store segar pada percobaan ini (bukan peta awal run), supaya
+   * retry sesudah kegagalan parsial menilai keadaan terbaru.
+   */
+  const decideScheduleCorrection = (
+    fdId: string,
+    div: string,
+    raw: FdRawRow,
+    lenientKickoffUtc: string,
+    homeTeamId: string,
+    awayTeamId: string,
+  ): ScheduleDecision => {
+    const cat = catalogRowOf(fdId);
+    if (!cat) {
+      return { outcome: "conflict", reason: "catalog_row_missing", uid: null, oldKickoffUtc: null, newKickoffUtc: null };
+    }
+    const strict = strictFixtureKickoffUtc(raw);
+    if (!strict.ok) {
+      // Jam absen/di luar rentang BUKAN bukti koreksi (parser longgar
+      // mengimputasi 00:00 / menormalkan rollover).
+      return { outcome: "conflict", reason: strict.reason, uid: null, oldKickoffUtc: cat.utc_date, newKickoffUtc: null };
+    }
+    const newK = strict.kickoffUtc;
+    if (newK !== lenientKickoffUtc) {
+      return { outcome: "conflict", reason: "parser_mismatch", uid: null, oldKickoffUtc: cat.utc_date, newKickoffUtc: newK };
+    }
+    if (TERMINAL_STATES.has(normalizeMatchStatus(cat.status))) {
+      return { outcome: "conflict", reason: "terminal_status", uid: null, oldKickoffUtc: cat.utc_date, newKickoffUtc: newK };
+    }
+    const { uid, fx } = canonicalOfFd(fdId);
+    if (!uid || !fx) {
+      // UID belum terbukti: PERUBAHAN jam tetap ditahan (uid_unproven).
+      // Tetapi bila jam CSV sama persis dengan katalog, tidak ada
+      // koreksi jadwal yang dipertaruhkan — registrasi identitas
+      // warisan lewat resolver harus tetap berjalan (perilaku basis,
+      // kontrol warisan revisi PR #13 §2): resolver membuktikan
+      // identitas dari jam + tim + kompetisi, dan apply memanggilnya
+      // untuk outcome unchanged. Jam berubah saat UID belum terbukti
+      // tetap tidak pernah sampai ke resolver.
+      if (cat.utc_date === newK) {
+        return { outcome: "unchanged", reason: "uid_registration", uid: null, oldKickoffUtc: cat.utc_date, newKickoffUtc: newK };
+      }
+      return { outcome: "conflict", reason: "uid_unproven", uid, oldKickoffUtc: cat.utc_date, newKickoffUtc: newK };
+    }
+    const hCid = cidOf(homeTeamId);
+    const aCid = cidOf(awayTeamId);
+    if (fx.home_cid && fx.away_cid && hCid && aCid && (fx.home_cid !== hCid || fx.away_cid !== aCid)) {
+      return { outcome: "conflict", reason: "team_conflict", uid, oldKickoffUtc: cat.utc_date, newKickoffUtc: newK };
+    }
+    const canonLeague = getCanonicalBySourceId(div);
+    if (
+      fx.competition_id &&
+      fx.competition_id !== div &&
+      fx.competition_id !== (canonLeague?.canonical_id ?? null)
+    ) {
+      return { outcome: "conflict", reason: "competition_conflict", uid, oldKickoffUtc: cat.utc_date, newKickoffUtc: newK };
+    }
+    if (TERMINAL_STATES.has(normalizeMatchStatus(fx.state))) {
+      return { outcome: "conflict", reason: "terminal_state", uid, oldKickoffUtc: cat.utc_date, newKickoffUtc: newK };
+    }
+    // Anchor sumber lain: alias lain dari UID yang sama yang punya baris
+    // katalog pada jam berbeda = otoritas jam belum diputuskan pemilik.
+    for (const a of getAliasesForUid(ds, uid)) {
+      if (a.source_match_id === fdId) continue;
+      const sib = catalogRowOf(a.source_match_id);
+      if (sib && sib.utc_date !== newK) {
+        return { outcome: "conflict", reason: "other_source_anchor", uid, oldKickoffUtc: cat.utc_date, newKickoffUtc: newK };
+      }
+    }
+    const canonK = fx.kickoff_utc;
+    if (cat.utc_date === newK) {
+      if (canonK === newK || canonK === null) {
+        return { outcome: "unchanged", reason: null, uid, oldKickoffUtc: cat.utc_date, newKickoffUtc: newK };
+      }
+      // Katalog sudah di jam target; kanonik tertinggal = bekas kegagalan
+      // parsial antar dua koneksi — sembuhkan sisi kanonik saja.
+      return { outcome: "updated", reason: "canonical_lagging", uid, oldKickoffUtc: cat.utc_date, newKickoffUtc: newK };
+    }
+    if (canonK && canonK !== newK && canonK !== cat.utc_date) {
+      // Kanonik tidak sepakat dengan katalog lama maupun CSV baru:
+      // otoritas ketiga yang belum dijelaskan — tahan.
+      return { outcome: "conflict", reason: "canonical_anchor_conflict", uid, oldKickoffUtc: cat.utc_date, newKickoffUtc: newK };
+    }
+    return {
+      outcome: "updated",
+      reason: canonK === newK ? "catalog_lagging" : null,
+      uid,
+      oldKickoffUtc: cat.utc_date,
+      newKickoffUtc: newK,
+    };
+  };
+
+  /**
+   * Terapkan keputusan. Urutan tulis: katalog dulu (UPDATE terguard jam
+   * lama — state yang bergeser membatalkan seluruh koreksi), lalu
+   * resolver untuk sisi kanonik. Sesudahnya kedua store diverifikasi;
+   * koreksi hanya dihitung "updated" bila keduanya berakhir di jam
+   * target. Bila koreksi sudah dicoba ditulis tetapi pemeriksaan akhir
+   * masih menemukan perbedaan (partial_write), itu KEGAGALAN TEKNIS —
+   * bukan keputusan tahan: lempar error supaya transaksi katalog aktif
+   * rollback, importer keluar nonnol, dan rantai refresh berhenti
+   * sebelum marker sukses (revisi PR #13 §1). Replay input yang sama
+   * sesudah penyebab hilang menyembuhkan sisi yang tertinggal.
+   */
+  const applyScheduleCorrection = (
+    fdId: string,
+    div: string,
+    row: NonNullable<ReturnType<typeof toFixtureRow>>,
+    homeTeamId: string,
+    awayTeamId: string,
+    dec: ScheduleDecision,
+  ): ScheduleEvent => {
+    const base = {
+      source_match_id: fdId,
+      fixture_uid: dec.uid,
+      old_kickoff_utc: dec.oldKickoffUtc,
+      new_kickoff_utc: dec.newKickoffUtc,
+    };
+    if (dec.outcome === "conflict") return { ...base, outcome: "conflict", reason: dec.reason };
+    if (DRY_RUN) return { ...base, outcome: dec.outcome, reason: dec.reason };
+    if (
+      dec.outcome === "updated" &&
+      dec.newKickoffUtc &&
+      dec.oldKickoffUtc &&
+      dec.oldKickoffUtc !== dec.newKickoffUtc
+    ) {
+      const r = updCatalogKickoff.run(dec.newKickoffUtc, nowIso, fdId, dec.oldKickoffUtc);
+      if (r.changes !== 1) return { ...base, outcome: "conflict", reason: "state_shifted" };
+    }
+    registerFixtureIdentity(fdId, null, div, row, homeTeamId, awayTeamId);
+    if (dec.outcome === "updated") {
+      const catAfter = catalogRowOf(fdId);
+      const { fx } = canonicalOfFd(fdId);
+      if (!catAfter || catAfter.utc_date !== dec.newKickoffUtc || !fx || fx.kickoff_utc !== dec.newKickoffUtc) {
+        // ID + jam masing-masing store dicatat di pesan error (tercetak
+        // sebagai GAGAL oleh penangkap utama) sebelum transaksi katalog
+        // di-rollback oleh catch loop fixture.
+        throw new Error(
+          `partial_write ${fdId} uid=${dec.uid ?? "-"} katalog=${catAfter?.utc_date ?? "null"} ` +
+            `kanonik=${fx?.kickoff_utc ?? "null"} target=${dec.newKickoffUtc}`,
+        );
+      }
+    }
+    return { ...base, outcome: dec.outcome, reason: dec.reason };
+  };
+
+  const recordScheduleEvent = (ev: ScheduleEvent): void => {
+    if (ev.outcome === "updated") fixtureSummary.schedule_updated++;
+    else if (ev.outcome === "unchanged") fixtureSummary.schedule_unchanged++;
+    else fixtureSummary.schedule_conflict++;
+    if (ev.outcome !== "unchanged") {
+      fixtureSummary.schedule_events.push(ev);
+      console.log(
+        `[fixtures][schedule] ${ev.outcome} ${ev.source_match_id} uid=${ev.fixture_uid ?? "-"} ` +
+          `${ev.old_kickoff_utc ?? "-"} -> ${ev.new_kickoff_utc ?? "-"}${ev.reason ? ` (${ev.reason})` : ""}`,
+      );
+    }
+  };
   if (DO_FIXTURES || DO_ODDS) {
     const rawRows = await fetchFixturesCsv();
+    // Dedupe + konflik payload (revisi PR #13 §2): dua baris CSV dengan
+    // kunci sumber (id fd_) yang sama dalam SATU payload — pengamatan
+    // identik di-dedupe (baris kedua dilewati); dua jam valid yang
+    // berbeda untuk kunci yang sama = konflik untuk kunci itu, kedua
+    // jam TIDAK diproses berurutan dan tidak ada write jadwal untuk
+    // fixture bersangkutan. Pra-pindai murni dari baris CSV: kunci
+    // hanya butuh nama ternormalisasi, persis seperti loop utama,
+    // jadi tidak ada efek samping resolusi tim ganda.
+    const payloadConflictKeys = new Set<string>();
+    const payloadDupeIdx = new Set<number>();
+    if (DO_FIXTURES) {
+      const seenKickoff = new Map<string, string>();
+      rawRows.forEach((raw, i) => {
+        const div = (raw["Div"] ?? "").toUpperCase();
+        if (!DIVS.includes(div)) return;
+        const r = toFixtureRow(raw);
+        if (!r) return;
+        // Dedupe/konflik payload hanya menilai observasi yang valid
+        // KETAT (revisi lanjutan PR #13 regresi 3): baris yang jamnya
+        // hanya lolos parser longgar (mis. "18:00x" terbaca sebagai
+        // 18:00) bukan observasi jadwal yang sah — ia tidak boleh
+        // mengklaim kunci sumber lebih dulu lalu menyingkirkan
+        // observasi sah sesudahnya sebagai "duplikat". Baris seperti
+        // itu tetap diproses loop utama dengan guard-nya sendiri.
+        if (!strictFixtureKickoffUtc(raw).ok) return;
+        const key = fdKeyFor(
+          "fd",
+          div,
+          r.kickoffUtc,
+          normalizeTeamName(r.homeTeam),
+          normalizeTeamName(r.awayTeam),
+        );
+        const prev = seenKickoff.get(key);
+        if (prev === undefined) seenKickoff.set(key, r.kickoffUtc);
+        else if (prev !== r.kickoffUtc) payloadConflictKeys.add(key);
+        else payloadDupeIdx.add(i);
+      });
+    }
+    const payloadConflictRecorded = new Set<string>();
     if (!DRY_RUN) up.prepare("BEGIN").run();
     try {
-      for (const raw of rawRows) {
+      for (let rawIdx = 0; rawIdx < rawRows.length; rawIdx++) {
+        const raw = rawRows[rawIdx];
         const div = (raw["Div"] ?? "").toUpperCase();
         if (!DIVS.includes(div)) {
           fixtureSummary.outOfScope++;
@@ -627,16 +908,148 @@ async function main() {
         const bKey = bridgeKey(row.kickoffUtc.slice(0, 10), home.normalized, away.normalized);
         const canonical = getCanonicalBySourceId(div);
 
+        if (DO_FIXTURES && payloadConflictKeys.has(fdId)) {
+          if (!payloadConflictRecorded.has(fdId)) {
+            payloadConflictRecorded.add(fdId);
+            recordScheduleEvent({
+              source_match_id: fdId,
+              fixture_uid: null,
+              old_kickoff_utc: catalogRowOf(fdId)?.utc_date ?? null,
+              new_kickoff_utc: null,
+              outcome: "conflict",
+              reason: "payload_time_conflict",
+            });
+          }
+          continue;
+        }
+        // Baris duplikat payload (waktu identik, kunci sama): hanya
+        // penulisan JADWAL yang dibatasi — baris dilewati dari cabang
+        // fixture di bawah, tetapi pembacaan odds di akhir iterasi
+        // TETAP berjalan dengan anchor yang sudah aman (jangkar hasil
+        // baris pertama, lewat peta jembatan), dijaga guard capture
+        // idempoten yang ada (revisi lanjutan PR #13 regresi 3).
         let anchorId = fdId;
-        if (DO_FIXTURES) {
+        if (DO_FIXTURES && !payloadDupeIdx.has(rawIdx)) {
           if (existingFixtureIds.has(fdId)) {
             fixtureSummary.already++;
-            registerFixtureIdentity(fdId, null, div, row, home.teamId, away.teamId);
+            // Koreksi kickoff (audit §3): guard otoritas menilai kedua
+            // store SEBELUM registerFixtureIdentity dipanggil; koreksi
+            // yang ditahan berarti resolver tidak dipanggil sama sekali
+            // untuk baris ini.
+            const dec = decideScheduleCorrection(fdId, div, raw, row.kickoffUtc, home.teamId, away.teamId);
+            recordScheduleEvent(applyScheduleCorrection(fdId, div, row, home.teamId, away.teamId, dec));
           } else if (existingFixtureByKey.has(bKey)) {
             anchorId = existingFixtureByKey.get(bKey) as string;
             fixtureSummary.bridged++;
-            // Kembar katalog: id fd + id katalog (mis. sm_901) satu UID.
-            registerFixtureIdentity(fdId, anchorId, div, row, home.teamId, away.teamId);
+            // Guard jembatan (audit §3): baris ini menjangkar ke laga
+            // katalog yang sudah ada (seringnya sumber lain). Observasi
+            // football-data hanya boleh menempel bila jamnya valid ketat
+            // DAN persis jam jangkar; selain itu ditahan + tercatat dan
+            // resolver dilewati, supaya kickoff kanonik jangkar tidak
+            // digerakkan oleh bukti yang belum terverifikasi.
+            const strictB = strictFixtureKickoffUtc(raw);
+            const anchorRow = catalogRowOf(anchorId);
+            if (!strictB.ok) {
+              recordScheduleEvent({
+                source_match_id: fdId,
+                fixture_uid: null,
+                old_kickoff_utc: anchorRow?.utc_date ?? null,
+                new_kickoff_utc: null,
+                outcome: "conflict",
+                reason: strictB.reason,
+              });
+            } else if (anchorRow && anchorRow.utc_date !== strictB.kickoffUtc) {
+              recordScheduleEvent({
+                source_match_id: fdId,
+                fixture_uid: null,
+                old_kickoff_utc: anchorRow.utc_date,
+                new_kickoff_utc: strictB.kickoffUtc,
+                outcome: "conflict",
+                reason: "bridged_anchor_mismatch",
+              });
+            } else {
+              // Guard bridge (revisi PR #13 §2): jam katalog yang sama
+              // saja TIDAK cukup untuk menulis lewat resolver. Periksa
+              // dulu UID alias yang sudah tercatat di KEDUA sisi, status
+              // katalog anchor, dan kickoff kanonik yang sudah diketahui:
+              //  - alias fd_ dan alias anchor menunjuk UID berbeda →
+              //    bridge ambigu (linkAlias akan memindahkan anchor
+              //    dari UID lamanya) → tahan.
+              //  - kanonik salah satu sisi sudah tahu jam yang berbeda
+              //    → CSV yang hanya cocok dengan jam katalog anchor
+              //    tidak boleh menurunkan jam kanonik itu → tahan.
+              //  - status terminal pada baris katalog anchor → tahan.
+              // State kanonik SENGAJA tidak menahan: hasil yang tiba
+              // lebih dulu di run yang sama membuat fixture kanonik
+              // 'finished', dan menautkan alias anchor ke UID yang
+              // identitasnya sudah terbukti (alias fd_ dikenal, jam
+              // sama) adalah alur sah D01 — yang ditahan hanya bridge
+              // yang ambigu atau yang akan menggerakkan jam kanonik.
+              const uidFdB = identityTablesExist(ds) ? getUidForAlias(ds, "football-data", fdId) : null;
+              const uidAnchorB = identityTablesExist(ds)
+                ? getUidForAlias(ds, sourceOfMatchId(anchorId), anchorId)
+                : null;
+              let holdBridge: string | null = null;
+              if (uidFdB && uidAnchorB && uidFdB !== uidAnchorB) {
+                holdBridge = "bridge_uid_conflict";
+              } else if (anchorRow && TERMINAL_STATES.has(normalizeMatchStatus(anchorRow.status))) {
+                holdBridge = "terminal_status";
+              } else {
+                for (const u of new Set([uidFdB, uidAnchorB].filter((x): x is string => !!x))) {
+                  const fxB = getFixtureByUid(ds, u);
+                  if (!fxB) continue;
+                  if (fxB.kickoff_utc && fxB.kickoff_utc !== strictB.kickoffUtc) {
+                    holdBridge = "bridge_canonical_conflict";
+                    break;
+                  }
+                }
+              }
+              if (!holdBridge && uidAnchorB && uidFdB !== uidAnchorB) {
+                // Anchor SUDAH terbukti di UID-nya tetapi alias fd_
+                // belum terikat ke UID itu (revisi lanjutan PR #13
+                // regresi 2): registerFixtureIdentity membiarkan
+                // resolver memilih UID bebas untuk observasi fd_, lalu
+                // menautkan anchor ke UID hasil itu — anchor pindah
+                // dari UID terbuktinya dan tidak ada konflik tercatat.
+                // Bridge hanya boleh jalan bila resolver PASTI kembali
+                // ke UID anchor: fixture anchor harus menjadi kandidat
+                // TUNGGAL bagi observasi ini (kompetisi + id kanonik
+                // tim + tanggal kickoff — kriteria kandidat resolver
+                // yang sama). Kandidat lain yang terlihat resolver,
+                // atau anchor yang TIDAK terlihat resolver (mis. id
+                // kanonik tim kosong warisan), berarti bukti
+                // bertentangan → tahan sebagai bridge_uid_conflict,
+                // alias fd_ yang ambigu tetap belum terikat.
+                const candRows = ds
+                  .prepare(
+                    `SELECT fixture_uid FROM canonical_fixtures
+                     WHERE competition_id IS ? AND home_cid IS ? AND away_cid IS ?
+                       AND kickoff_utc IS NOT NULL AND substr(kickoff_utc, 1, 10) = ?`,
+                  )
+                  .all(
+                    div,
+                    cidOf(home.teamId),
+                    cidOf(away.teamId),
+                    strictB.kickoffUtc.slice(0, 10),
+                  ) as unknown as { fixture_uid: string }[];
+                if (candRows.length !== 1 || candRows[0].fixture_uid !== uidAnchorB) {
+                  holdBridge = "bridge_uid_conflict";
+                }
+              }
+              if (holdBridge) {
+                recordScheduleEvent({
+                  source_match_id: fdId,
+                  fixture_uid: uidFdB ?? uidAnchorB ?? null,
+                  old_kickoff_utc: anchorRow?.utc_date ?? null,
+                  new_kickoff_utc: strictB.kickoffUtc,
+                  outcome: "conflict",
+                  reason: holdBridge,
+                });
+              } else {
+                // Kembar katalog: id fd + id katalog (mis. sm_901) satu UID.
+                registerFixtureIdentity(fdId, anchorId, div, row, home.teamId, away.teamId);
+              }
+            }
           } else {
             if (!DRY_RUN) {
               insFixture.run(
@@ -692,9 +1105,14 @@ async function main() {
     totals.fixtures_inserted = fixtureSummary.inserted;
     totals.fixtures_bridged = fixtureSummary.bridged;
     totals.fixtures_already_present = fixtureSummary.already;
+    (totals as Record<string, number>).fixtures_schedule_updated = fixtureSummary.schedule_updated;
+    (totals as Record<string, number>).fixtures_schedule_unchanged = fixtureSummary.schedule_unchanged;
+    (totals as Record<string, number>).fixtures_schedule_conflict = fixtureSummary.schedule_conflict;
     console.log(
       `[fixtures] parsed=${fixtureSummary.parsed} inserted=${fixtureSummary.inserted} bridged=${fixtureSummary.bridged} ` +
         `already=${fixtureSummary.already} outOfScope=${fixtureSummary.outOfScope} invalid=${fixtureSummary.invalid} ` +
+        `scheduleUpdated=${fixtureSummary.schedule_updated} scheduleUnchanged=${fixtureSummary.schedule_unchanged} ` +
+        `scheduleConflict=${fixtureSummary.schedule_conflict} ` +
         `prematchOdds=+${totals.prematch_odds_written} (skipToday=${totals.prematch_odds_skipped_today})`,
     );
   }
