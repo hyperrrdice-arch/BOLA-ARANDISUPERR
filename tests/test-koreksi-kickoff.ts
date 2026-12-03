@@ -106,11 +106,11 @@ function tulisFixtures(env: FixtureEnv, rows: string[]): void {
 }
 
 function impor(env: FixtureEnv, extraArgs: string[] = []): { res: RunResult; tally: Tally } {
-  const res = runScript(env, "scripts/import-free-feed.ts", [
-    "--fixtures",
-    "--divs=E0",
-    ...extraArgs,
-  ]);
+  return imporArg(env, ["--fixtures", ...extraArgs]);
+}
+
+function imporArg(env: FixtureEnv, args: string[]): { res: RunResult; tally: Tally } {
+  const res = runScript(env, "scripts/import-free-feed.ts", [...args, "--divs=E0"]);
   const line = res.stdout.split("\n").find((l) => l.startsWith("TALLY "));
   if (!line) {
     throw new Error(`importer tanpa TALLY (exit=${res.code}): ${res.stdout} ${res.stderr}`);
@@ -134,6 +134,33 @@ function jumlahBaris(env: FixtureEnv, file: string, tabel: string): number {
   const db = openRo(env, file);
   try {
     return (db.prepare(`SELECT COUNT(*) AS n FROM ${tabel}`).get() as { n: number }).n;
+  } finally {
+    db.close();
+  }
+}
+
+function jumlahPrematch(env: FixtureEnv, matchId: string): number {
+  const db = openRo(env, "thestats_dataset.db");
+  try {
+    return (
+      db
+        .prepare(
+          "SELECT COUNT(*) AS n FROM match_odds_history WHERE match_id = ? AND capture_kind = 'fd-prematch'",
+        )
+        .get(matchId) as { n: number }
+    ).n;
+  } finally {
+    db.close();
+  }
+}
+
+function kickoffUid(env: FixtureEnv, uid: string): string | null {
+  const db = openRo(env, "thestats_dataset.db");
+  try {
+    const r = db
+      .prepare("SELECT kickoff_utc FROM canonical_fixtures WHERE fixture_uid = ?")
+      .get(uid) as { kickoff_utc: string | null } | undefined;
+    return r?.kickoff_utc ?? null;
   } finally {
     db.close();
   }
@@ -985,6 +1012,194 @@ function blokJ(): void {
   settleFixtureEnv(env, suite.failedCount > 0);
 }
 
+// ===========================================================================
+// J2 — Revisi lanjutan PR #13 regresi 1: fixture berkatalog fd_ (18:00
+// UTC) punya DUA alias sah berpaket — mt_777 dan sm_999. Kartu Analisa
+// dan Detail harus memilih paket yang SAMA: paket ID persis lebih dulu,
+// lalu ID paket tertinggi dari alias terverifikasi (aturan Detail).
+// Kasus 1 urutan brief (mt_777 edisi lama, sm_999 edisi baru); kasus 2
+// urutan alias terbalik (sm_999 edisi lama, mt_777 edisi baru).
+// ===========================================================================
+function blokJ2(): void {
+  console.log("\n[J2] kartu vs Detail: paket yang sama untuk dua alias berpaket");
+
+  const siapkan = (label: string): { env: FixtureEnv; uid: string } => {
+    const env = buatEnv(label);
+    tulisFixtures(env, [csvRow("06/12/2026", "15:00")]);
+    impor(env);
+    const uid = kanonik(env, FD6)?.fixture_uid;
+    if (!uid) throw new Error(`J2 ${label}: UID baseline tidak ada`);
+    tulisDb(env, "upcoming_fixtures.db", "UPDATE upcoming_fixtures SET utc_date = ? WHERE match_id = ?", [T18, FD6]);
+    for (const [source, mid] of [
+      ["sportmonks", "sm_999"],
+      ["thestats", "mt_777"],
+    ] as const) {
+      tulisDb(
+        env,
+        "thestats_dataset.db",
+        `INSERT INTO fixture_aliases (source, source_match_id, fixture_uid, match_basis, first_seen_utc, last_seen_utc)
+         VALUES (?, ?, ?, 'catalog_bridge', '2026-11-19T00:00:00.000Z', '2026-11-19T00:00:00.000Z')`,
+        [source, mid, uid],
+      );
+    }
+    return { env, uid };
+  };
+  const grup = (items: ItemJadwal[], uid: string) =>
+    items.filter(
+      (i) => i.fixture_uid === uid || i.match_id === FD6 || i.match_id === "sm_999" || i.match_id === "mt_777",
+    );
+
+  // Kasus 1 — urutan brief: paket mt_777 terbit lebih dulu (edisi lama),
+  // paket sm_999 sesudahnya (edisi terbaru).
+  {
+    const { env, uid } = siapkan("kick-j2");
+    const pkgMt = tanamPaket(env, "mt_777", T15);
+    const pkgSm = tanamPaket(env, "sm_999", T15);
+    suite.check("J2 kasus 1: paket sm_999 adalah edisi terbaru", pkgSm > pkgMt);
+    const [w7, lebar] = probeJadwal(env, [WIB_7DES, LEBAR]);
+    suite.eq("J2 kasus 1: rentang satu hari tepat satu baris", grup(w7, uid).length, 1);
+    suite.eq("J2 kasus 1: jam katalog 18:00 UTC", grup(w7, uid)[0]?.kickoff_utc, T18);
+    suite.eq(
+      "J2 kasus 1: kartu rentang satu hari memilih edisi terbaru (sm_999)",
+      grup(w7, uid)[0]?.package_id,
+      pkgSm,
+    );
+    suite.eq(
+      "J2 kasus 1: kartu rentang lebar memilih paket yang sama",
+      grup(lebar, uid)[0]?.package_id,
+      pkgSm,
+    );
+    const det = probeDetail(env, FD6);
+    suite.check("J2 kasus 1: Detail menemukan analisis", det.found);
+    suite.eq("J2 kasus 1: Detail memilih paket yang sama dengan kartu", det.pkg_id, pkgSm);
+    settleFixtureEnv(env, suite.failedCount > 0);
+  }
+
+  // Kasus 2 — urutan terbalik: paket sm_999 terbit lebih dulu (edisi
+  // lama), paket mt_777 sesudahnya (edisi terbaru).
+  {
+    const { env, uid } = siapkan("kick-j3");
+    const pkgSm = tanamPaket(env, "sm_999", T15);
+    const pkgMt = tanamPaket(env, "mt_777", T15);
+    suite.check("J2 kasus 2: paket mt_777 adalah edisi terbaru", pkgMt > pkgSm);
+    const [w7, lebar] = probeJadwal(env, [WIB_7DES, LEBAR]);
+    suite.eq("J2 kasus 2: rentang satu hari tepat satu baris", grup(w7, uid).length, 1);
+    suite.eq(
+      "J2 kasus 2: kartu rentang satu hari memilih edisi terbaru (mt_777)",
+      grup(w7, uid)[0]?.package_id,
+      pkgMt,
+    );
+    suite.eq(
+      "J2 kasus 2: kartu rentang lebar memilih paket yang sama",
+      grup(lebar, uid)[0]?.package_id,
+      pkgMt,
+    );
+    const det = probeDetail(env, FD6);
+    suite.check("J2 kasus 2: Detail menemukan analisis", det.found);
+    suite.eq("J2 kasus 2: Detail memilih paket yang sama dengan kartu", det.pkg_id, pkgMt);
+    settleFixtureEnv(env, suite.failedCount > 0);
+  }
+}
+
+// ===========================================================================
+// K — Revisi lanjutan PR #13 regresi 2: anchor sm_777 sudah terikat ke
+// UID A (kickoff 15:00, id kanonik tim KOSONG — warisan pra-registry,
+// tak terlihat oleh pencocokan kandidat resolver). Kandidat kanonik B
+// (tim + kompetisi + tanggal sama, jam 18:00) adalah satu-satunya
+// kandidat yang terlihat resolver untuk observasi fd_ 15:00. Bridge
+// TIDAK boleh memindahkan anchor dari A, TIDAK boleh mengikat alias
+// fd_ yang ambigu, dan harus mencatat penahanannya. Dua replay CSV
+// 15:00 mempertahankan kanonik B di 18:00.
+// ===========================================================================
+function blokK(): void {
+  console.log("\n[K] bridge: anchor terikat mempertahankan UID; kandidat lain menahan bridge");
+  const env = buatEnv("kick-k");
+  tanamKatalogSm(env, "sm_777", T15);
+  tulisDb(
+    env,
+    "thestats_dataset.db",
+    `INSERT INTO canonical_fixtures (fixture_uid, competition_id, season, home_cid, away_cid,
+       home_name, away_name, kickoff_utc, kickoff_precision, state, created_at, updated_at)
+     VALUES ('fx_anchor_a', 'E0', '2026-2027', NULL, NULL,
+       'Arsenal', 'Chelsea', ?, 'exact', 'scheduled', '2026-11-19T00:00:00.000Z', '2026-11-19T00:00:00.000Z')`,
+    [T15],
+  );
+  tulisDb(
+    env,
+    "thestats_dataset.db",
+    `INSERT INTO fixture_aliases (source, source_match_id, fixture_uid, match_basis, first_seen_utc, last_seen_utc)
+     VALUES ('sportmonks', 'sm_777', 'fx_anchor_a', 'catalog_bridge', '2026-11-19T00:00:00.000Z', '2026-11-19T00:00:00.000Z')`,
+  );
+  tanamKanonik(env, "fx_kandidat_b", T18, [["thestats", "mt_555"]]);
+
+  tulisFixtures(env, [csvRow("06/12/2026", "15:00")]);
+  const k1 = impor(env);
+  suite.check("K1 bridge: exit 0", k1.res.code === 0, k1.res.stderr.slice(0, 200));
+  suite.eq("K1 anchor sm_777 TETAP di UID A", aliasUid(env, "sportmonks", "sm_777"), "fx_anchor_a");
+  suite.eq("K1 alias fd_ yang ambigu BELUM terikat", aliasUid(env, "football-data", FD6), null);
+  suite.eq("K1 kickoff kanonik A tetap 15:00", kickoffUid(env, "fx_anchor_a"), T15);
+  suite.eq("K1 kickoff kanonik B tetap 18:00", kickoffUid(env, "fx_kandidat_b"), T18);
+  suite.check(
+    "K1 bridge ditahan tercatat sebagai konflik",
+    (k1.tally.fixtures.schedule_conflict ?? 0) >= 1,
+    `conflict=${k1.tally.fixtures.schedule_conflict}`,
+  );
+  suite.eq(
+    "K1 alasan bridge_uid_conflict tercatat",
+    k1.tally.fixtures.schedule_events?.find((e) => e.source_match_id === FD6)?.reason,
+    "bridge_uid_conflict",
+  );
+
+  const k2 = impor(env);
+  suite.check("K2 replay: exit 0", k2.res.code === 0, k2.res.stderr.slice(0, 200));
+  suite.eq("K2 replay: anchor sm_777 TETAP di UID A", aliasUid(env, "sportmonks", "sm_777"), "fx_anchor_a");
+  suite.eq("K2 replay: alias fd_ tetap BELUM terikat", aliasUid(env, "football-data", FD6), null);
+  suite.eq("K2 replay: kickoff kanonik A tetap 15:00", kickoffUid(env, "fx_anchor_a"), T15);
+  suite.eq("K2 replay: kickoff kanonik B tetap 18:00", kickoffUid(env, "fx_kandidat_b"), T18);
+  settleFixtureEnv(env, suite.failedCount > 0);
+}
+
+// ===========================================================================
+// L — Revisi lanjutan PR #13 regresi 3: deduplikasi payload hanya
+// membatasi penulisan JADWAL. Baris duplikat dengan waktu identik tetap
+// meneruskan pembacaan odds ke anchor yang sudah aman (guard capture
+// idempoten yang ada). Baris invalid ketat (18:00x) tidak ikut
+// deduplikasi sehingga tidak menyingkirkan observasi sah 18:00.
+// ===========================================================================
+const csvRowTanpaOdds = (date: string, time: string) =>
+  ["E0", date, time, "Arsenal", "Chelsea", "", "", "", "", "", ""].join(",");
+
+function blokL(): void {
+  console.log("\n[L] dedupe payload: odds baris duplikat tetap terbaca; baris invalid tak menyingkirkan yang sah");
+
+  // L1/L2 — baris pertama tanpa odds, baris kedua odds valid.
+  const env = buatEnv("kick-l");
+  tulisFixtures(env, [csvRowTanpaOdds("06/12/2026", "18:00"), csvRow("06/12/2026", "18:00")]);
+  const l1 = imporArg(env, ["--fixtures", "--odds"]);
+  suite.check("L1 mode gabungan: exit 0", l1.res.code === 0, l1.res.stderr.slice(0, 200));
+  suite.eq("L1 mode gabungan: fixtures inserted = 1", l1.tally.fixtures.inserted, 1);
+  suite.eq("L1 katalog: 18:00 UTC", katalog(env, FD6)?.utc_date, T18);
+  suite.eq("L1 katalog tetap 1 baris", jumlahBaris(env, "upcoming_fixtures.db", "upcoming_fixtures"), 1);
+  suite.eq("L1 snapshot pra-laga dari baris duplikat = 1", jumlahPrematch(env, FD6), 1);
+
+  const l2 = imporArg(env, ["--fixtures", "--odds"]);
+  suite.check("L2 replay gabungan: exit 0", l2.res.code === 0, l2.res.stderr.slice(0, 200));
+  suite.eq("L2 replay: snapshot tetap 1 (0 tambahan)", jumlahPrematch(env, FD6), 1);
+  suite.eq("L2 replay: katalog tetap 1 baris", jumlahBaris(env, "upcoming_fixtures.db", "upcoming_fixtures"), 1);
+  settleFixtureEnv(env, suite.failedCount > 0);
+
+  // L3 — baris pertama invalid ketat (18:00x, tanpa odds), baris kedua
+  // observasi sah 18:00 dengan odds valid.
+  const env3 = buatEnv("kick-l3");
+  tulisFixtures(env3, [csvRowTanpaOdds("06/12/2026", "18:00x"), csvRow("06/12/2026", "18:00")]);
+  const l3 = imporArg(env3, ["--fixtures", "--odds"]);
+  suite.check("L3 invalid+sah: exit 0", l3.res.code === 0, l3.res.stderr.slice(0, 200));
+  suite.eq("L3 katalog: 18:00 UTC", katalog(env3, FD6)?.utc_date, T18);
+  suite.eq("L3 katalog tetap 1 baris", jumlahBaris(env3, "upcoming_fixtures.db", "upcoming_fixtures"), 1);
+  suite.eq("L3 snapshot pra-laga dari observasi sah = 1", jumlahPrematch(env3, FD6), 1);
+  settleFixtureEnv(env3, suite.failedCount > 0);
+}
+
 async function main(): Promise<void> {
   blokA();
   blokB();
@@ -996,6 +1211,9 @@ async function main(): Promise<void> {
   blokH();
   blokI();
   blokJ();
+  blokJ2();
+  blokK();
+  blokL();
   suite.finish();
 }
 
