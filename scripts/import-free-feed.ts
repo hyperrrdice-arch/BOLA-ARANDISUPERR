@@ -417,7 +417,18 @@ async function main() {
     );
     if (resolved.kind === "ambiguous") return;
     if (anchorCatalogId && anchorCatalogId !== fdId) {
-      linkAlias(ds, resolved.fixtureUid, sourceOfMatchId(anchorCatalogId), anchorCatalogId, "catalog_bridge", nowIso);
+      // Anchor yang SUDAH terbukti di UID lain tidak pernah dipindahkan
+      // oleh registrasi ini (revisi lanjutan PR #13 regresi 2): tautan
+      // anchor hanya ditulis bila anchor belum terikat, atau UID hasil
+      // resolver persis UID anchor yang sudah terbukti. Guard bridge di
+      // loop utama menahan kasus bertentangan lebih dulu dengan alasan
+      // tercatat; pemeriksaan di sini pagar terakhir semua pemanggil.
+      const anchorUidExisting = identityTablesExist(ds)
+        ? getUidForAlias(ds, sourceOfMatchId(anchorCatalogId), anchorCatalogId)
+        : null;
+      if (!anchorUidExisting || anchorUidExisting === resolved.fixtureUid) {
+        linkAlias(ds, resolved.fixtureUid, sourceOfMatchId(anchorCatalogId), anchorCatalogId, "catalog_bridge", nowIso);
+      }
     }
   };
 
@@ -854,6 +865,14 @@ async function main() {
         if (!DIVS.includes(div)) return;
         const r = toFixtureRow(raw);
         if (!r) return;
+        // Dedupe/konflik payload hanya menilai observasi yang valid
+        // KETAT (revisi lanjutan PR #13 regresi 3): baris yang jamnya
+        // hanya lolos parser longgar (mis. "18:00x" terbaca sebagai
+        // 18:00) bukan observasi jadwal yang sah — ia tidak boleh
+        // mengklaim kunci sumber lebih dulu lalu menyingkirkan
+        // observasi sah sesudahnya sebagai "duplikat". Baris seperti
+        // itu tetap diproses loop utama dengan guard-nya sendiri.
+        if (!strictFixtureKickoffUtc(raw).ok) return;
         const key = fdKeyFor(
           "fd",
           div,
@@ -903,10 +922,14 @@ async function main() {
           }
           continue;
         }
-        if (DO_FIXTURES && payloadDupeIdx.has(rawIdx)) continue;
-
+        // Baris duplikat payload (waktu identik, kunci sama): hanya
+        // penulisan JADWAL yang dibatasi — baris dilewati dari cabang
+        // fixture di bawah, tetapi pembacaan odds di akhir iterasi
+        // TETAP berjalan dengan anchor yang sudah aman (jangkar hasil
+        // baris pertama, lewat peta jembatan), dijaga guard capture
+        // idempoten yang ada (revisi lanjutan PR #13 regresi 3).
         let anchorId = fdId;
-        if (DO_FIXTURES) {
+        if (DO_FIXTURES && !payloadDupeIdx.has(rawIdx)) {
           if (existingFixtureIds.has(fdId)) {
             fixtureSummary.already++;
             // Koreksi kickoff (audit §3): guard otoritas menilai kedua
@@ -979,6 +1002,38 @@ async function main() {
                     holdBridge = "bridge_canonical_conflict";
                     break;
                   }
+                }
+              }
+              if (!holdBridge && uidAnchorB && uidFdB !== uidAnchorB) {
+                // Anchor SUDAH terbukti di UID-nya tetapi alias fd_
+                // belum terikat ke UID itu (revisi lanjutan PR #13
+                // regresi 2): registerFixtureIdentity membiarkan
+                // resolver memilih UID bebas untuk observasi fd_, lalu
+                // menautkan anchor ke UID hasil itu — anchor pindah
+                // dari UID terbuktinya dan tidak ada konflik tercatat.
+                // Bridge hanya boleh jalan bila resolver PASTI kembali
+                // ke UID anchor: fixture anchor harus menjadi kandidat
+                // TUNGGAL bagi observasi ini (kompetisi + id kanonik
+                // tim + tanggal kickoff — kriteria kandidat resolver
+                // yang sama). Kandidat lain yang terlihat resolver,
+                // atau anchor yang TIDAK terlihat resolver (mis. id
+                // kanonik tim kosong warisan), berarti bukti
+                // bertentangan → tahan sebagai bridge_uid_conflict,
+                // alias fd_ yang ambigu tetap belum terikat.
+                const candRows = ds
+                  .prepare(
+                    `SELECT fixture_uid FROM canonical_fixtures
+                     WHERE competition_id IS ? AND home_cid IS ? AND away_cid IS ?
+                       AND kickoff_utc IS NOT NULL AND substr(kickoff_utc, 1, 10) = ?`,
+                  )
+                  .all(
+                    div,
+                    cidOf(home.teamId),
+                    cidOf(away.teamId),
+                    strictB.kickoffUtc.slice(0, 10),
+                  ) as unknown as { fixture_uid: string }[];
+                if (candRows.length !== 1 || candRows[0].fixture_uid !== uidAnchorB) {
+                  holdBridge = "bridge_uid_conflict";
                 }
               }
               if (holdBridge) {
