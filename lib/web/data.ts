@@ -43,6 +43,7 @@ import {
   type KonflikPilihan,
 } from "./rekam";
 import { canonicalLineFor } from "../picks/publication";
+import { nonDuplicatePickSql, pickColumns } from "../picks/cohort";
 
 type Db = DatabaseSync;
 const g = globalThis as unknown as { __webDbs?: Map<string, Db> };
@@ -801,9 +802,11 @@ export interface SafePick extends PickRow {
 
 /** Pilihan live-run yang belum kickoff, grade A/B/C, dari ledger. */
 export function listSafePicks(limit = 400): SafePick[] {
-  const rows = picksDb()
+  const d = picksDb();
+  const rows = d
     .prepare(
-      `SELECT * FROM picks WHERE source = 'live-run' AND kickoff_utc >= ?
+      `SELECT p.* FROM picks p WHERE source = 'live-run' AND kickoff_utc >= ?
+         AND ${nonDuplicatePickSql(pickColumns(d))}
        ORDER BY kickoff_utc ASC, grade ASC, model_prob DESC LIMIT ?`,
     )
     .all(new Date(Date.now() - 3 * 3_600_000).toISOString(), limit) as Record<string, unknown>[];
@@ -911,19 +914,12 @@ function packageFixtureNames(
 export function ledgerStats(): LedgerStats {
   const d = picksDb();
   const one = (sql: string) => (d.prepare(sql).get() as { n: number }).n;
-  // Keputusan pemilik A3 (25 Nov 2026): pick termarking `duplicate_of`
-  // keluar dari agregasi akurasi live di fungsi ini — pembilang dan
-  // penyebut, selaras dengan cohortStats. Populasi lab tidak pernah
-  // termarking; daftar `recent` di bawah adalah daftar tampil, bukan
-  // statistik — keduanya sengaja tidak berubah. DB lama tanpa kolom
-  // `duplicate_of`: predikat kosong (perilaku lama persis).
-  const punyaDup = kolomAda(d, "picks", "duplicate_of");
-  const dupPred = punyaDup ? " AND duplicate_of IS NULL" : "";
-  const dupPredP = punyaDup ? " AND p.duplicate_of IS NULL" : "";
+  const columns = pickColumns(d);
+  const nonDuplicate = nonDuplicatePickSql(columns);
   const lab_total = one(`SELECT COUNT(*) n FROM picks WHERE source='lab'`);
-  const live_total = one(`SELECT COUNT(*) n FROM picks WHERE source='live-run'${dupPred}`);
+  const live_total = one(`SELECT COUNT(*) n FROM picks p WHERE source='live-run' AND ${nonDuplicate}`);
   const live_resolved = one(
-    `SELECT COUNT(*) n FROM picks p JOIN pick_outcomes o ON o.pick_id=p.id WHERE p.source='live-run'${dupPredP}`,
+    `SELECT COUNT(*) n FROM picks p JOIN pick_outcomes o ON o.pick_id=p.id WHERE p.source='live-run' AND ${nonDuplicate}`,
   );
   const toGradeStat = (r: Record<string, unknown>): GradeStat => {
     const resolved = r.resolved as number;
@@ -954,7 +950,7 @@ export function ledgerStats(): LedgerStats {
   // menyatakan populasinya secara eksplisit. DB pra-K2 tanpa kolom
   // published_prob: claimed jujur NULL (tidak jatuh diam-diam ke basis
   // model — itu justru basis ganda yang ditutup PR ini).
-  const punyaTerbit = kolomAda(d, "picks", "published_prob");
+  const punyaTerbit = columns.has("published_prob");
   const klaimEkspr = punyaTerbit
     ? "AVG(CASE WHEN o.pick_id IS NOT NULL THEN p.published_prob END)"
     : "NULL";
@@ -973,7 +969,7 @@ export function ledgerStats(): LedgerStats {
               ${probNEkspr} AS prob_n,
               ${sliceHitEkspr} AS slice_hits
        FROM picks p LEFT JOIN pick_outcomes o ON o.pick_id = p.id
-       WHERE p.source='live-run'${dupPredP} GROUP BY p.grade ORDER BY p.grade`,
+       WHERE p.source='live-run' AND ${nonDuplicate} GROUP BY p.grade ORDER BY p.grade`,
     )
     .all() as Record<string, unknown>[]).map(toGradeStat);
   // Segmentasi gate (R-01): potongan yang sama persis dengan by_grade,
@@ -989,7 +985,7 @@ export function ledgerStats(): LedgerStats {
               ${probNEkspr} AS prob_n,
               ${sliceHitEkspr} AS slice_hits
        FROM picks p LEFT JOIN pick_outcomes o ON o.pick_id = p.id
-       WHERE p.source='live-run'${dupPredP} GROUP BY p.grade, p.gate_status
+       WHERE p.source='live-run' AND ${nonDuplicate} GROUP BY p.grade, p.gate_status
        ORDER BY p.grade,
                 CASE p.gate_status WHEN 'calibrated' THEN 0
                                    WHEN 'partial' THEN 1
@@ -1003,7 +999,7 @@ export function ledgerStats(): LedgerStats {
     .prepare(
       `SELECT p.market AS market, COUNT(*) AS n, SUM(o.hit) AS hits
        FROM picks p JOIN pick_outcomes o ON o.pick_id = p.id
-       WHERE p.source='live-run'${dupPredP} GROUP BY p.market ORDER BY n DESC`,
+       WHERE p.source='live-run' AND ${nonDuplicate} GROUP BY p.market ORDER BY n DESC`,
     )
     .all() as Record<string, unknown>[]).map((r) => ({
       market: r.market as string,
@@ -1090,7 +1086,7 @@ export function ledgerStats(): LedgerStats {
     .prepare(
       `SELECT p.*, o.hit, o.home_goals, o.away_goals FROM picks p
        JOIN pick_outcomes o ON o.pick_id = p.id
-       WHERE p.source='live-run' ORDER BY p.kickoff_utc DESC LIMIT 40`,
+       WHERE p.source='live-run' AND ${nonDuplicate} ORDER BY p.kickoff_utc DESC LIMIT 40`,
     )
     .all() as Record<string, unknown>[])
     .map((r) => {
@@ -1204,7 +1200,9 @@ export function landingStats(): LandingStats {
     lab_resolved_matches: one(
       `SELECT COUNT(DISTINCT p.match_id) n FROM picks p JOIN pick_outcomes o ON o.pick_id=p.id WHERE p.source='lab'`,
     ),
-    live_picks: one(`SELECT COUNT(*) n FROM picks WHERE source='live-run'`),
+    live_picks: one(
+      `SELECT COUNT(*) n FROM picks p WHERE source='live-run' AND ${nonDuplicatePickSql(pickColumns(d))}`,
+    ),
     leagues_fitted,
     leagues_calibrated,
     packages: (packagesDb().prepare(`SELECT COUNT(*) n FROM packages`).get() as { n: number }).n,
@@ -1216,11 +1214,13 @@ export function landingStats(): LandingStats {
 
 /** Pick ledger milik satu paket beserta hasil resolusinya (untuk daftar selesai). */
 export function getPackagePicks(packageId: number): PickRow[] {
-  return picksDb()
+  const d = picksDb();
+  return d
     .prepare(
       `SELECT pk.*, po.hit, po.home_goals, po.away_goals
        FROM picks pk LEFT JOIN pick_outcomes po ON po.pick_id = pk.id
-       WHERE pk.package_id = ? ORDER BY pk.grade ASC, pk.model_prob DESC`,
+       WHERE pk.package_id = ? AND ${nonDuplicatePickSql(pickColumns(d), "pk")}
+       ORDER BY pk.grade ASC, pk.model_prob DESC`,
     )
     .all(packageId) as unknown as PickRow[];
 }
@@ -1575,15 +1575,6 @@ function jadwalUlangBatch(
   return null;
 }
 
-function kolomAda(d: Db, table: string, kolom: string): boolean {
-  try {
-    const cols = d.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
-    return cols.some((c) => c.name === kolom);
-  } catch {
-    return false;
-  }
-}
-
 export interface OfficialPick extends PickRow {
   pick_uid: string;
   /** Waktu hitung paket penerbit — pembanding "analisis terbaru" di detail. */
@@ -1612,14 +1603,15 @@ export interface OfficialPick extends PickRow {
  */
 export function getOfficialPicks(matchId: string, fixtureUid: string | null): OfficialPick[] {
   const d = picksDb();
-  if (!kolomAda(d, "picks", "pick_uid")) return [];
+  const columns = pickColumns(d);
+  if (!columns.has("pick_uid")) return [];
   const ids = siblingsOf(matchId);
   const marks = ids.map(() => "?").join(",");
   const rows = d
     .prepare(
       `SELECT pk.*, po.hit, po.home_goals, po.away_goals
        FROM picks pk LEFT JOIN pick_outcomes po ON po.pick_id = pk.id
-       WHERE pk.pick_uid IS NOT NULL
+       WHERE pk.pick_uid IS NOT NULL AND ${nonDuplicatePickSql(columns, "pk")}
          AND (pk.match_id IN (${marks})${fixtureUid ? " OR pk.fixture_uid = ?" : ""})
        ORDER BY pk.grade ASC, pk.published_prob DESC`,
     )
@@ -2277,11 +2269,7 @@ export function lengkapiTopLegResmi(items: JadwalItem[]): void {
   if (target.length === 0) return;
   try {
     const d = picksDb();
-    const kolom = new Set(
-      (d.prepare("PRAGMA table_info(picks)").all() as { name: string }[]).map(
-        (c) => c.name,
-      ),
-    );
+    const kolom = pickColumns(d);
     if (!kolom.has("pick_uid") || !kolom.has("published_prob")) return;
     const punyaUid = kolom.has("fixture_uid");
     const uidById = new Map<string, string>();
@@ -2305,14 +2293,14 @@ export function lengkapiTopLegResmi(items: JadwalItem[]): void {
       punyaUid
         ? d
             .prepare(
-              `SELECT * FROM picks WHERE pick_uid IS NOT NULL AND published_prob IS NOT NULL
-                 AND (match_id IN (${marks}) OR fixture_uid IN (${marks}))`,
+              `SELECT p.* FROM picks p WHERE pick_uid IS NOT NULL AND published_prob IS NOT NULL
+                 AND ${nonDuplicatePickSql(kolom)} AND (match_id IN (${marks}) OR fixture_uid IN (${marks}))`,
             )
             .all(...kunci, ...kunci)
         : d
             .prepare(
-              `SELECT * FROM picks WHERE pick_uid IS NOT NULL AND published_prob IS NOT NULL
-                 AND match_id IN (${marks})`,
+              `SELECT p.* FROM picks p WHERE pick_uid IS NOT NULL AND published_prob IS NOT NULL
+                 AND ${nonDuplicatePickSql(kolom)} AND match_id IN (${marks})`,
             )
             .all(...kunci)
     ) as unknown as OfficialPick[];

@@ -109,15 +109,15 @@ interface Probe {
   praLaga: { pick_uid: string; fixture_uid: string; published_prob: number }[];
 }
 
-function runRekamProbe(env: FixtureEnv): Probe {
-  const res: RunResult = runScript(env, "tests/helpers/rekam-probe.ts");
+function runRekamProbe<T = Probe>(env: FixtureEnv, args: string[] = []): T {
+  const res: RunResult = runScript(env, "tests/helpers/rekam-probe.ts", args, { DB_DIR: env.dataDir });
   const line = res.stdout.split("\n").find((l) => l.startsWith("PROBE_JSON "));
   if (!line) {
     throw new Error(
       `rekam-probe tidak menghasilkan PROBE_JSON (exit=${res.code}): ${res.stdout} ${res.stderr}`,
     );
   }
-  return JSON.parse(line.slice("PROBE_JSON ".length)) as Probe;
+  return JSON.parse(line.slice("PROBE_JSON ".length)) as T;
 }
 
 /* ------------------------------------------------------------------ seed */
@@ -150,6 +150,7 @@ async function buildSandbox(): Promise<{
 }> {
   const env = createFixtureEnv("k7rekam");
   process.chdir(env.root);
+  process.env.DB_DIR = env.dataDir;
   const { ledger } = await buildCoreSchemas();
   const publication = await import("../lib/picks/publication");
   const tickets = await import("../lib/picks/tickets");
@@ -343,6 +344,72 @@ async function buildSandbox(): Promise<{
   });
 
   return { env, slipA: slipA.status, slipB: slipB.status, ids };
+}
+
+interface ProbeAuditCohort {
+  counts: { summary: number[]; full: number[]; tab: number[]; ids: string[] }[];
+  official: string[];
+  feed: { pick_uid: string; konflik: boolean }[];
+}
+
+function ujiCohortDuplikat(env: FixtureEnv, suite: Suite): void {
+  const db = new DatabaseSync(path.join(env.dataDir, "picks.db"));
+  try {
+    db.exec(`
+      INSERT INTO picks (created_utc, match_id, fixture_uid, competition_canonical_id,
+                         kickoff_utc, market, selection, model_prob, source, grade)
+      VALUES ('2026-11-25T10:00:00.000Z', 'sm_audit_asli', 'fx_audit_asli', 'sm:17',
+              '2026-11-25T18:00:00.000Z', '1x2', '1', 0.75, 'live-run', 'A'),
+             ('2026-11-25T10:00:00.000Z', 'sm_audit_asli', 'fx_audit_asli', 'sm:17',
+              '2026-11-25T18:00:00.000Z', 'dc', '1x', 0.70, 'live-run', 'B'),
+             ('2026-11-25T10:00:00.000Z', 'fd_audit_duplikat', NULL, 'sm:17',
+              '2026-11-25T18:00:00.000Z', '1x2', '1', 0.75, 'live-run', 'A');
+      UPDATE picks SET duplicate_of = (
+        SELECT id FROM picks WHERE match_id = 'sm_audit_asli' AND market = '1x2'
+      ) WHERE match_id = 'fd_audit_duplikat';
+      INSERT INTO pick_outcomes (pick_id, resolved_utc, home_goals, away_goals, hit)
+        SELECT id, '2026-11-25T21:00:00.000Z', 2, 1, market = '1x2'
+        FROM picks WHERE competition_canonical_id = 'sm:17';
+      INSERT INTO picks (created_utc, match_id, fixture_uid, competition_canonical_id,
+                         kickoff_utc, market, selection, model_prob, source, grade,
+                         pick_uid, published_prob, published_at_utc, duplicate_of)
+        SELECT created_utc, 'fd_k7_d1_marked', fixture_uid, competition_canonical_id,
+               kickoff_utc, market, selection, model_prob, source, grade,
+               'pick_k7_d1_marked', 0.70, published_at_utc, id
+        FROM picks WHERE pick_uid = 'pick_k7_d1';
+    `);
+
+    for (const legacy of [false, true]) {
+      if (legacy) db.exec("ALTER TABLE picks DROP COLUMN duplicate_of");
+      const mode = legacy ? "skema lama" : "duplikat bertanda";
+      const probe = runRekamProbe<ProbeAuditCohort>(env, ["audit-cohort"]);
+      const all = legacy ? [2, 3, 2] : [1, 2, 1];
+      const filtered = legacy ? [2, 2, 2] : [1, 1, 1];
+      const names = ["26 Nov WIB", "liga, pasar, kelas, tanggal", "26 Nov UTC", "semua tanggal"];
+      for (const [index, expected] of [all, filtered, [0, 0, 0], all].entries()) {
+        const result = probe.counts[index];
+        suite.eq(`${mode} / ${names[index]}: ringkasan, daftar dan laga tab`,
+          [result.summary, result.full, result.tab], [expected, expected, expected]);
+      }
+      suite.eq(`${mode}: duplikat lintas alias di daftar`,
+        probe.counts[0].ids.includes("fd_audit_duplikat"), legacy);
+      const original = probe.feed.find((pick) => pick.pick_uid === "pick_k7_d1");
+      suite.eq(`${mode}: pilihan asli tetap di umpan dan detail`,
+        [Boolean(original), probe.official.includes("pick_k7_d1")], [true, true]);
+      suite.eq(`${mode}: konflik umpan dan baris duplikat di detail`,
+        [original?.konflik, probe.official.includes("pick_k7_d1_marked")], [legacy, legacy]);
+      if (!legacy) {
+        const audit = db.prepare(`
+          SELECT p.duplicate_of = asli.id AS marked, o.hit AS hit
+          FROM picks p JOIN picks asli ON asli.id = p.duplicate_of
+          JOIN pick_outcomes o ON o.pick_id = p.id WHERE p.match_id = 'fd_audit_duplikat'
+        `).get();
+        suite.eq("audit: penanda dan hasil historis tetap terbaca", audit, { marked: 1, hit: 1 });
+      }
+    }
+  } finally {
+    db.close();
+  }
 }
 
 /* ------------------------------------------------------------------ main */
@@ -570,6 +637,7 @@ async function main(): Promise<void> {
   const dup = probe.praLaga.find((p) => p.fixture_uid === "fx_k7_dup");
   suite.eq("builder: laga fisik tampil sekali dengan peluang terbit 0,81", dup?.published_prob, 0.81);
 
+  ujiCohortDuplikat(env, suite);
   settleFixtureEnv(env, suite.failedCount > 0);
   suite.finish();
 }

@@ -10,15 +10,17 @@
  *  - praLaga: daftarPilihanPraLaga.
  * Probe tidak menilai apa pun; suite yang menilai.
  */
-import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
   ambilDetailTiket,
   ambilRekam,
+  ambilRingkasanRekam,
   daftarPilihanPraLaga,
+  kelompokkanTabRekam,
   parseFilterRekam,
 } from "../../lib/web/rekam";
 import { dbPath } from "../../lib/db/paths";
+import { getOfficialPicks } from "../../lib/web/data";
 
 export const NOW = "2026-11-21T12:00:00.000Z";
 
@@ -55,6 +57,37 @@ function ringkas(data: ReturnType<typeof ambilRekam>) {
     opsi_liga: data.opsi_liga,
     opsi_pasar: data.opsi_pasar,
   };
+}
+
+function auditCohort(): void {
+  const now = "2026-11-27T00:00:00.000Z";
+  const tanggal = { dari: "2026-11-26", sampai: "2026-11-26", liga: "sm:17" };
+  const filters = [
+    parseFilterRekam(tanggal),
+    parseFilterRekam({ ...tanggal, pasar: "1x2", kelas: "A" }),
+    parseFilterRekam({ ...tanggal, tz: "UTC" }),
+    parseFilterRekam({ liga: "sm:17" }),
+  ];
+  // Baca jalur ringkas dan umpan lebih dulu agar keduanya melihat skema
+  // lama sebelum pembaca tiket dari ambilRekam menjalankan migrasi.
+  const summaries = filters.map((filter) => ambilRingkasanRekam(filter, now));
+  const official = getOfficialPicks("sm_k7_d1", "fx_k7_dup").map((p) => p.pick_uid);
+  const feed = daftarPilihanPraLaga(NOW).map((p) => ({
+    pick_uid: p.pick_uid,
+    konflik: p.konflik !== null,
+  }));
+  const counts = filters.map((filter, index) => {
+    const summary = summaries[index];
+    const data = ambilRekam(filter, now);
+    const tab = kelompokkanTabRekam(data.baris);
+    return {
+      summary: [summary.stats.hits, summary.stats.settled, summary.laga_dinilai_unik],
+      full: [data.stats.hits, data.stats.settled, data.laga_dinilai_unik],
+      tab: [data.baris.filter((b) => b.keadaan === "tepat").length, tab.hitungan.dinilai, tab.dinilai.length],
+      ids: data.baris.map((b) => b.match_id).sort(),
+    };
+  });
+  console.log(`PROBE_JSON ${JSON.stringify({ counts, official, feed })}`);
 }
 
 function main(): void {
@@ -133,4 +166,5 @@ function main(): void {
   console.log(`PROBE_JSON ${JSON.stringify(out)}`);
 }
 
-main();
+if (process.argv[2] === "audit-cohort") auditCohort();
+else main();

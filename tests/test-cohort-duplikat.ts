@@ -119,7 +119,7 @@ async function main(): Promise<void> {
   suite.eq("A3: overdue tetap 1 (pending tak termarking)", after.overdue_pending, 1);
   // (iv) angka berubah tanpa baris/outcome baru → cache tidak basi.
   suite.check(
-    "A3: statistik pasca-tanda != pra-tanda (tanda tangan cache memuat n_dup)",
+    "A3: statistik pasca-tanda != pra-tanda (tanda tangan cache memuat ID duplikat)",
     after.settled !== base.settled && after.issued !== base.issued,
   );
 
@@ -140,6 +140,21 @@ async function main(): Promise<void> {
     "A3: pending tak termarking juga unresolved",
     unresolvedIds.includes(plainPending),
   );
+
+  const db = ledger.getPicksDb();
+  // Pindahkan satu penanda sambil mempertahankan jumlah duplikat.
+  db.prepare("UPDATE picks SET duplicate_of = CASE WHEN id = ? THEN ? END WHERE id IN (?, ?)")
+    .run(plainMiss, canonHit, dupHit, plainMiss);
+  const swapped = cohort.cohortStats({ now_utc: NOW, filter: { source: "dup-test" } });
+  suite.eq("A3: cache gugur saat penanda berpindah dengan jumlah tetap",
+    [swapped.issued, swapped.settled, swapped.hits], [3, 2, 2]);
+
+  db.exec("ALTER TABLE picks DROP COLUMN duplicate_of; ALTER TABLE picks DROP COLUMN published_prob;");
+  const legacy = cohort.cohortStats({ now_utc: NOW, filter: { source: "dup-test" } });
+  suite.eq("skema pra-K2: semua hasil historis tetap dihitung",
+    [legacy.issued, legacy.settled, legacy.hits, legacy.prob_slice.legacy_hitmiss_only], [5, 3, 2, 3]);
+  suite.eq("skema pra-K2: ringkasan tidak menambah kolom publikasi",
+    cohort.pickColumns(db).has("duplicate_of"), false);
 
   settleFixtureEnv(env, suite.failedCount > 0);
   suite.finish();
