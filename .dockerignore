@@ -3,11 +3,15 @@ node_modules
 .next
 .git
 storage
-data/*.db*
+data/**/*.db*
+data/reports
 data/historical/raw
 data/backtest_cache
 archive
-tasks
+tasks/*
+!tasks/oos-gate.json
+!tasks/tier-table.json
+!tasks/cup-oos.json
 .env
 .env.local
 *.log

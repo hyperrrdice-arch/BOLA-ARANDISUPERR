@@ -3,7 +3,7 @@
  *
  * Setiap suite berjalan di direktori sandbox unik di os.tmpdir():
  *   <root>/data/     — DB + registry fixture (BUKAN data produksi)
- *   <root>/tasks/    — artefak keluaran skrip (mis. laporan unmatched)
+ *   <root>/tasks/    — artefak evaluasi dan keluaran skrip riset
  *   <root>/fd-csv/   — CSV football-data lokal (FOOTBALL_DATA_CSV_DIR)
  *
  * Skema DB dibangun dengan kode repo sebenarnya (getter di lib/db/* dan

@@ -236,8 +236,8 @@ export function buildManifest(args: BuildManifestArgs): ModelManifest {
 }
 
 /** Jendela latih dari store dataset (baris hasil final) bila tersedia. */
-export function trainingWindowFromDataset(dataDir: string): TrainingWindow | null {
-  const dbPath = path.join(dataDir, "thestats_dataset.db");
+export function trainingWindowFromDataset(datasetDir: string): TrainingWindow | null {
+  const dbPath = path.join(datasetDir, "thestats_dataset.db");
   if (!fs.existsSync(dbPath)) return null;
   try {
     const db = new DatabaseSync(dbPath, { readOnly: true });
@@ -579,6 +579,7 @@ export interface WriteCandidateOptions {
   config?: ModelConfig;
   generatedBy?: string;
   codeSha?: string | null;
+  datasetDir?: string;
 }
 
 /**
@@ -606,7 +607,7 @@ export function writeCandidateManifest(dataDir: string, opts: WriteCandidateOpti
     }
   }
   const window =
-    trainingWindowFromDataset(dataDir) ??
+    trainingWindowFromDataset(opts.datasetDir ?? dataDir) ??
     (inheritedWindow?.basis === "match_dates" ? inheritedWindow : undefined);
   const manifest = buildManifest({
     ratingsRaw,

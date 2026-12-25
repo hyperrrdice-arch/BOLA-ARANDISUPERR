@@ -83,15 +83,15 @@ async function fetchText(url: string): Promise<string | null> {
         redirect: "follow",
       });
       if (res.status === 404) return null;
-      if (!res.ok) throw new Error(`football-data fetch ${url} → HTTP ${res.status}`);
-      const text = await res.text();
-      return text.length > 0 ? text : null;
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return await res.text();
     } catch (e) {
       lastErr = e;
       if (attempt < 2) await new Promise((r) => setTimeout(r, 1000 * (attempt + 1)));
     }
   }
-  throw lastErr instanceof Error ? lastErr : new Error(`football-data fetch ${url} gagal`);
+  const detail = lastErr instanceof Error ? lastErr.message : String(lastErr);
+  throw new Error(`football-data fetch ${url} gagal (${detail})`, { cause: lastErr });
 }
 
 // ---------------------------------------------------------------------------
@@ -124,11 +124,13 @@ function splitCsvLine(line: string): string[] {
 /** Baris CSV mentah: kunci = nama header persis seperti di file. */
 export type FdRawRow = Record<string, string>;
 
-export function parseCsv(text: string): FdRawRow[] {
+export function parseCsv(text: string, required?: { source: string; headers: readonly string[] }): FdRawRow[] {
   const clean = text.replace(/^﻿/, "");
   const lines = clean.split(/\r?\n/).filter((l) => l.trim().length > 0);
-  if (lines.length < 2) return [];
-  const headers = splitCsvLine(lines[0]).map((h) => h.trim());
+  const headers = splitCsvLine(lines[0] ?? "").map((h) => h.trim());
+  if (required && !required.headers.every((h) => headers.includes(h))) {
+    throw new Error(`Header CSV tidak valid: ${required.source}`);
+  }
   const rows: FdRawRow[] = [];
   for (let i = 1; i < lines.length; i++) {
     const cells = splitCsvLine(lines[i]);
@@ -369,25 +371,32 @@ function localCsvText(relPath: string): string | null | undefined {
   if (!dir) return undefined;
   try {
     return fs.readFileSync(path.join(dir, relPath), "utf8");
-  } catch {
-    return null;
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw e;
   }
 }
 
-/** CSV hasil satu divisi satu musim (kode musim mis. '2627'). Null bila 404. */
+const FIXTURE_HEADERS = ["Div", "Date", "HomeTeam", "AwayTeam"] as const;
+const RESULT_HEADERS = [...FIXTURE_HEADERS, "FTHG", "FTAG"] as const;
+
+/** CSV hasil satu divisi satu musim (kode musim mis. '2627'). Null bila sumber absen. */
 export async function fetchSeasonCsv(div: string, season: string): Promise<FdRawRow[] | null> {
-  const local = localCsvText(path.join("mmz4281", season, `${div.toUpperCase()}.csv`));
+  const source = `mmz4281/${season}/${div.toUpperCase()}.csv`;
+  const local = localCsvText(source);
   const text =
     local !== undefined
       ? local
-      : await fetchText(`https://www.football-data.co.uk/mmz4281/${season}/${div.toUpperCase()}.csv`);
-  return text === null ? null : parseCsv(text);
+      : await fetchText(`https://www.football-data.co.uk/${source}`);
+  return text === null ? null : parseCsv(text, { source, headers: RESULT_HEADERS });
 }
 
 /** CSV fixture semua divisi (jendela bergulir pendek). */
 export async function fetchFixturesCsv(): Promise<FdRawRow[]> {
-  const local = localCsvText("fixtures.csv");
+  const source = "fixtures.csv";
+  const local = localCsvText(source);
   const text =
-    local !== undefined ? local : await fetchText("https://www.football-data.co.uk/fixtures.csv");
-  return text === null ? [] : parseCsv(text);
+    local !== undefined ? local : await fetchText(`https://www.football-data.co.uk/${source}`);
+  if (text === null) throw new Error(`Sumber wajib ${source} tidak ditemukan.`);
+  return parseCsv(text, { source, headers: FIXTURE_HEADERS });
 }
