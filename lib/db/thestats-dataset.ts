@@ -457,8 +457,12 @@ export function upsertMatch(match: MatchMetaRecord): void {
       status = excluded.status,
       home_score = excluded.home_score,
       away_score = excluded.away_score,
-      referee_name = excluded.referee_name,
+      referee_name = COALESCE(excluded.referee_name, matches.referee_name),
       updated_at = CURRENT_TIMESTAMP
+    -- A stale schedule or a partial score must never erase a final result.
+    WHERE NOT (matches.status = 'finished' AND matches.home_score IS NOT NULL
+      AND matches.away_score IS NOT NULL AND (excluded.status <> 'finished'
+      OR excluded.home_score IS NULL OR excluded.away_score IS NULL))
   `);
   stmt.run(
     match.match_id,

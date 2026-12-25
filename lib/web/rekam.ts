@@ -870,6 +870,8 @@ export interface PilihanPraLaga {
    * konsumen lama yang membangun baris sendiri tidak wajib mengisinya.
    */
   sumber?: LabelSumberPeluang;
+  kickoff_at_issue_utc?: string | null;
+  effective_source?: string | null;
 }
 
 /** Baris edisi resmi minimum untuk pengelompokan kejadian semantik. */
@@ -1023,6 +1025,8 @@ export function daftarPilihanPraLaga(nowUtc: string): PilihanPraLaga[] {
       sources_agree: sources,
       package_id: r.package_id,
       konflik,
+      kickoff_at_issue_utc: r.kickoff_at_issue_utc ?? null,
+      effective_source: r.effective_source ?? null,
       sumber: labelSumberPeluang({
         probability_basis: r.probability_basis,
         effective_source: r.effective_source ?? null,
@@ -1424,4 +1428,50 @@ export function ambilKeputusanFix4HariIni(nowUtc: string): KeputusanFix4HariIni 
   } catch {
     return dasar;
   }
+}
+
+// Baca persis edisi tiket uji lokal. Jangan mengganti pilihan hilang dengan edisi baru.
+export function hasilPilihanUji(ids: string[]): Record<string, import("./simulasi").HasilUji> | null {
+  const db = dbRo("picks.db");
+  if (!db || !pickColumns(db).has("pick_uid") || !ids.length) return null;
+  const rows = db.prepare(
+    `SELECT p.pick_uid, o.hit, v.pick_id AS batal
+     FROM picks p LEFT JOIN pick_outcomes o ON o.pick_id = p.id
+     LEFT JOIN pick_voids v ON v.pick_id = p.id
+     WHERE p.source = ? AND p.pick_uid IN (${ids.map(() => "?").join(",")})
+       AND ${nonDuplicatePickSql(pickColumns(db))}`,
+  ).all(SERI_PRODUKSI, ...ids);
+  const out: Record<string, import("./simulasi").HasilUji> = Object.create(null);
+  for (const row of rows) {
+    const id = String(row.pick_uid);
+    out[id] = out[id] ? "Periksa" : row.batal !== null ? "Batal" :
+      row.hit === 1 ? "Tepat" : row.hit === 0 ? "Meleset" : "Menunggu";
+  }
+  return out;
+}
+
+/** Tahan tiket bila kickoff bergeser maju atau suatu sumber sudah menutup laga. */
+export function jadwalUjiAktif(pilihan: PilihanPraLaga[], nowMs: number): boolean {
+  const dataset = dbRo("thestats_dataset.db");
+  const upcoming = dbRo("upcoming_fixtures.db");
+  const kanonik = dataset && kolomAda(dataset, "canonical_fixtures", "kickoff_precision")
+    ? dataset.prepare("SELECT state, kickoff_utc, kickoff_precision FROM canonical_fixtures WHERE fixture_uid = ?")
+    : null;
+  const jadwal = upcoming && kolomAda(upcoming, "upcoming_fixtures", "utc_date")
+    ? upcoming.prepare("SELECT status, utc_date FROM upcoming_fixtures WHERE match_id = ?")
+    : null;
+  const alias = petaUidFisik(pilihan.map((p) => p.match_id));
+  const bertanding = new Set<string>();
+  for (const p of pilihan) {
+    const uid = alias.get(p.match_id) ?? p.fixture_uid;
+    if (bertanding.has(uid) || (uid !== p.fixture_uid && p.fixture_uid !== p.match_id)) return false;
+    bertanding.add(uid);
+    const fx = kanonik?.get(uid);
+    if (fx && (fx.state !== "scheduled" ||
+      (fx.kickoff_precision === "exact" && !(Date.parse(String(fx.kickoff_utc)) > nowMs)))) return false;
+    const update = jadwal?.get(p.match_id);
+    if (update && (update.status !== "scheduled" || !(Date.parse(String(update.utc_date)) > nowMs))) return false;
+    if (p.kickoff_at_issue_utc && !(Date.parse(p.kickoff_at_issue_utc) > nowMs)) return false;
+  }
+  return true;
 }

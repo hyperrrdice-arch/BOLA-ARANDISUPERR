@@ -215,7 +215,7 @@ def anchors(predictions, fixtures, start):
     return result
 
 
-def merge(live, cache_path, days):
+def merge(live, cache_path, days, *, before_commit=None):
     storage = live / "storage"
     dataset = storage / "thestats_dataset.db"
     ml = storage / "ml1_prospective.db"
@@ -244,6 +244,11 @@ def merge(live, cache_path, days):
                 if mid in predictions:
                     losses(predictions[mid], *regulation(game))
                 insert_match(db, local[mid], fixtures[mid], game, mapping, now)
+            # jobs.lock tetap dipegang pemanggil. Jika proses terputus setelah commit,
+            # scheduler sudah memiliki permintaan. Rollback paling jauh memicu satu
+            # pemeriksaan tanpa hasil baru dan tidak mengubah data lama.
+            if selected and before_commit is not None:
+                before_commit(len(selected))
         graded = grade(db, utc())
         return {"observations": len(games), "matches_added": len(selected), "graded": graded,
                 "held_changes": db.execute("SELECT count(*) FROM goal_discrepancies").fetchone()[0]}

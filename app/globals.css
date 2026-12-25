@@ -204,3 +204,724 @@ body {
 ::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-thumb { background: #28282c; border-radius: 3px; }
 ::-webkit-scrollbar-thumb:hover { background: #74747b; }
+
+/* Arandi Bola. Lapangan gelap, papan skor terang, satu aksen untuk aksi. */
+:root {
+  --field: #0b2021;
+  --bench: #0e171c;
+  --rail: #15232b;
+  --line: #28363e;
+  --muted: #b4c0ca;
+  --mint: #75e0bf;
+  --away: #96c3ff;
+  --color-paper: var(--bench);
+  --color-surface: var(--bench);
+  --color-gelap: var(--bench);
+  --color-surface-alt: var(--rail);
+  --color-faint: #a8b6c0;
+  --color-mid-gray: var(--muted);
+  --color-sekunder: var(--muted);
+  --color-hairline: var(--line);
+  --color-garis: var(--line);
+  --color-hairline-strong: #687c88;
+  --dock: 62px;
+}
+
+html { scroll-padding-block: 1rem calc(var(--dock) + env(safe-area-inset-bottom) + 1rem); }
+button:not(:disabled), summary { cursor: pointer; }
+button:disabled { cursor: not-allowed; }
+.arandi-main {
+  min-width: 0;
+  padding-block: clamp(20px, 3vw, 40px) calc(var(--dock) + env(safe-area-inset-bottom) + 40px);
+  overflow-wrap: anywhere;
+}
+.arandi-main :is(input:not([type=hidden]), select) {
+  min-width: 0;
+  max-width: 100%;
+  min-height: 44px;
+  padding-inline: 12px;
+  font-size: 1rem;
+  background: #0a1116;
+  border: 1px solid #657785;
+  border-radius: 10px;
+}
+.arandi-main :is(button, summary, a):focus-visible { outline-offset: 2px; }
+.arandi-main :is(summary, button:not([role=tab])) { min-height: 44px; }
+.arandi-main summary { align-content: center; }
+.arandi-main h2 { line-height: 1.12; }
+.arandi-main :is(h1,h2,h3) { text-wrap: balance; }
+.arandi-main .arandi-section-head { gap: 8px 16px; }
+.arandi-section-head h2 { font-size: clamp(1.5rem, 2.5vw, 2rem); }
+.arandi-main table { font-variant-numeric: tabular-nums; }
+.arandi-main [role=region] { max-width: 100%; }
+
+/* Navigasi dan identitas Arandi. */
+.arandi-top {
+  background: #05090c;
+  border-bottom: 1px solid var(--line);
+}
+.arandi-top > div { min-height: 62px; column-gap: clamp(16px, 3vw, 48px); }
+.arandi-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 44px;
+  font: italic 700 1.95rem/1 var(--font-barlow), sans-serif;
+  letter-spacing: -.02em;
+  white-space: nowrap;
+}
+.arandi-brand svg { color: var(--accent); width: 29px; }
+.arandi-brand-sport { color: var(--accent); margin-left: .13em; }
+.arandi-nav { align-self: stretch; gap: clamp(12px, 2.5vw, 32px); }
+.arandi-nav a { position: relative; font-size: .9375rem; text-decoration: none; }
+.arandi-nav a[aria-current=page]::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 -1px;
+  height: 3px;
+  background: var(--accent);
+  border-radius: 3px 3px 0 0;
+}
+.arandi-search {
+  border-radius: 24px;
+  padding: 0 14px;
+  background: var(--rail);
+  gap: 8px;
+  font-size: .875rem;
+  color: var(--ink);
+}
+.arandi-search:hover { background: #22343e; }
+.arandi-dock {
+  background: #070d11;
+  border-top: 1px solid #34434c;
+  box-shadow: 0 -8px 28px #0005;
+}
+.arandi-dock a {
+  min-height: var(--dock);
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 1px;
+  font-size: clamp(11px, 3.1vw, 13px);
+  line-height: 1.2;
+}
+.arandi-dock [aria-current=page] svg { color: var(--accent); }
+.arandi-dock a:focus-visible { outline-offset: -4px; }
+
+/* Beranda tetap statis. Busur lingkar tengah mengikat bola grafit ke lapangan. */
+.arandi-hero {
+  position: relative;
+  isolation: isolate;
+  min-height: calc(100svh - 64px);
+  justify-content: center;
+  padding-block: clamp(1.5rem, 4svh, 4rem) calc(var(--dock) + env(safe-area-inset-bottom) + 48px);
+  overflow: clip;
+}
+.arandi-hero h1 {
+  font-family: var(--font-barlow), sans-serif;
+  font-style: italic;
+  font-size: clamp(3.6rem, 14vw, 6.5rem);
+  line-height: .97;
+  letter-spacing: -.026em;
+}
+.arandi-hero p:first-of-type {
+  max-width: 32ch;
+  color: var(--muted);
+  font-size: clamp(1rem, 1.5vw, 1.25rem);
+  margin-top: 22px;
+}
+.arandi-hero a,
+.arandi-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 18px;
+  min-height: 48px;
+  padding: 12px 22px;
+  background: var(--accent);
+  color: #071018;
+  font-weight: 700;
+  border-radius: 12px;
+}
+.arandi-hero a span { font-size: 1.6rem; line-height: .75; }
+.hero-masuk {
+  position: relative;
+  isolation: isolate;
+  width: min(88%, 40svh, 440px);
+  margin-top: clamp(56px, 8svh, 76px);
+}
+.hero-masuk img { width: 100%; position: relative; z-index: 1; }
+.hero-masuk::before, .arandi-orbit {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  left: 50%;
+  top: 50%;
+  translate: -50% -50%;
+  pointer-events: none;
+}
+.hero-masuk::before {
+  width: 106%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: radial-gradient(circle, #243d49 30%, #10232a 55%, transparent 70%);
+  border: 1px solid #526f7d88;
+  box-shadow: 0 0 0 2.5vw #29435322, 0 0 0 5vw #29435312;
+}
+.arandi-orbit {
+  width: 114%;
+  color: var(--accent);
+}
+@media (min-width: 768px) {
+  :root { --dock: 0px; }
+  .arandi-top > div { min-height: 72px; }
+  .arandi-hero {
+    display: grid;
+    grid-template-columns: 46% 54%;
+    grid-template-rows: 1fr auto 1fr;
+    align-content: center;
+    justify-items: start;
+    padding-block: 72px;
+    text-align: left;
+    min-height: calc(100svh - 74px);
+  }
+  .arandi-hero h1 { font-size: clamp(4rem, 7.5vw, 6.5rem); }
+  .arandi-hero h1 { align-self: end; }
+  .arandi-hero p:last-of-type { align-self: start; margin-top: 28px; }
+  .hero-masuk { grid-area: 1 / 2 / 4 / 3; width: 94%; margin: 0; justify-self: center; }
+}
+
+@media (max-height: 740px) and (max-width: 767px) {
+  .arandi-hero h1 { font-size: clamp(2.75rem, 12.8vw, 3.5rem); }
+  .arandi-hero p:first-of-type { margin-top: 16px; }
+  .arandi-hero p:last-of-type { margin-top: 18px; }
+  .hero-masuk { width: min(80%, 34svh); margin-top: 52px; }
+}
+
+/* Identitas halaman dan kontrol hari. */
+.arandi-heading { margin-bottom: 20px; }
+.arandi-heading h1 {
+  font-family: var(--font-barlow), sans-serif;
+  font-weight: 700;
+  letter-spacing: -.02em;
+  font-size: clamp(2.25rem, 4vw, 3.25rem);
+  line-height: 1.04;
+}
+.arandi-heading p {
+  margin-top: 8px;
+  color: var(--muted);
+  font-size: .925rem;
+  line-height: 1.45;
+  max-width: 64ch;
+}
+.arandi-center { display: grid; grid-template-columns: minmax(0, 1fr); }
+.arandi-center > * { min-width: 0; }
+.arandi-totals {
+  display: flex;
+  align-items: baseline;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+  font-size: .8125rem;
+  color: var(--muted);
+}
+.arandi-totals > div { display: flex; flex-direction: row-reverse; align-items: baseline; gap: 5px; }
+.arandi-totals dd { color: var(--ink); font-weight: 700; font-size: 1rem; font-variant-numeric: tabular-nums; }
+.arandi-totals > div:nth-child(2) dd { color: var(--mint); }
+.arandi-tools { min-width: 0; }
+.arandi-tools > nav { margin-top: 0; margin-bottom: 14px; }
+.arandi-tools > nav ul { gap: 5px; }
+.arandi-tools > nav a {
+  min-height: 54px;
+  padding: 6px 2px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--bench);
+  gap: 3px;
+}
+.arandi-tools > nav a:hover { border-color: #859ba7; }
+.arandi-tools > nav a[aria-current=date] {
+  color: #101315;
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.arandi-tools > nav a span:last-child { font-weight: 700; }
+.arandi-tools > div:has(> form[role=search]) { margin: 0; }
+.arandi-tools [role=search] { gap: 8px; }
+.arandi-tools [role=search] button,
+.arandi-tools [aria-controls=panel-filter-jadwal],
+.arandi-tools [role=dialog] button[type=submit] { padding-inline: 16px; border-radius: 10px; }
+.arandi-tools [role=search] + div { margin-block: 6px; gap: 4px; }
+.arandi-tools [role=group] a {
+  font-size: .875rem;
+  padding-inline: clamp(6px, 1.8vw, 12px);
+}
+.arandi-tools [aria-controls=panel-filter-jadwal] { font-size: .875rem; padding-inline: 12px; }
+.arandi-tools [role=group] a:hover { color: var(--accent); }
+.arandi-tools div:has(> #panel-filter-jadwal) {
+  background: #000a;
+  padding-top: 0;
+  padding-right: 0;
+  justify-content: center;
+}
+#panel-filter-jadwal {
+  padding: 20px;
+  max-height: 92dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+#panel-filter-jadwal form { gap: 12px; }
+#panel-filter-jadwal label { display: grid; gap: 3px; min-width: 0; }
+@media (min-width: 640px) {
+  .arandi-tools div:has(> #panel-filter-jadwal) { align-items: center; }
+}
+.arandi-update, .arandi-range, .arandi-refresh {
+  font-size: .8125rem;
+  line-height: 1.5;
+  color: var(--muted);
+}
+.arandi-update { display: flex; gap: 7px; align-items: center; margin: 8px 0; }
+.arandi-update svg { flex: none; color: var(--mint); }
+.arandi-range { margin-top: 4px; }
+.arandi-refresh { border-top: 1px solid var(--line); margin-top: 32px; padding-block: 16px; }
+@media (min-width: 960px) {
+  .arandi-center { grid-template-columns: minmax(318px, 30%) minmax(0, 1fr); column-gap: 36px; }
+  .arandi-center > header {
+    grid-column: 1 / -1;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 24px;
+    margin-bottom: 28px;
+  }
+  .arandi-totals { margin: 0; gap: 0; }
+  .arandi-totals > div {
+    padding-inline: 24px;
+    display: grid;
+    gap: 0;
+    border-left: 1px solid var(--line);
+  }
+  .arandi-totals dd { font: 700 2rem/1.2 var(--font-barlow), sans-serif; }
+  .arandi-tools {
+    padding-top: 18px;
+    border-top: 2px solid var(--line);
+    align-self: start;
+  }
+  .arandi-tools [role=group] a { padding-inline: 7px; }
+  .arandi-refresh { grid-column: 2; }
+}
+
+/* Buku pertandingan. Setiap kompetisi berbagi satu rel skor. */
+.arandi-day + .arandi-day { margin-top: 36px; }
+.arandi-day > h2 {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  flex-wrap: wrap;
+  font-size: 1.5rem;
+  margin: 20px 0 14px;
+}
+.arandi-day > h2 span { font-family: var(--font-archivo), sans-serif; margin: 0; }
+.arandi-league + .arandi-league { margin-top: 18px; }
+.arandi-league > h3 button {
+  gap: 6px 10px;
+  background: var(--rail);
+  border-radius: 11px;
+  padding: 10px 12px;
+}
+.arandi-league > h3 button[aria-expanded=true] { border-radius: 11px 11px 0 0; }
+.arandi-league > h3 button:hover { background: #203541; }
+.arandi-league > h3 .font-display { font-size: 1.2rem; }
+.arandi-league > div { padding-inline: 0; }
+.arandi-fixture-row { border-bottom: 1px solid var(--line); }
+.arandi-fixture {
+  display: block;
+  padding: 14px 10px;
+  transition: background-color var(--duration-fast) var(--ease-ui);
+}
+.arandi-fixture:hover, .arandi-fixture:focus-visible { background: #111e25; }
+.arandi-fixture-pair { display: flex; align-items: center; gap: 10px; }
+.arandi-fixture-pair > svg { color: var(--muted); flex-shrink: 0; }
+.arandi-team { display: flex; align-items: center; gap: 9px; }
+.arandi-team > span:nth-child(2) { font-size: 1rem; font-weight: 600; }
+.arandi-goals {
+  min-width: 24px;
+  padding: 1px 4px;
+  background: var(--rail);
+  border-radius: 5px;
+  text-align: center;
+  font-weight: 700;
+}
+.arandi-kickoff { flex: 0 0 44px; color: var(--muted); font-size: .875rem; }
+.arandi-match-meta {
+  display: grid;
+  gap: 4px;
+  padding: 8px 0 0 54px;
+  font-size: .875rem;
+  color: var(--muted);
+  line-height: 1.4;
+}
+.arandi-match-meta .text-accent { font-size: 1.0625rem; }
+.arandi-analysis-basis { font-size: .8125rem; }
+.arandi-match-state { font-size: .8125rem; }
+.arandi-fixture[data-status=live] .arandi-match-state,
+.arandi-fixture[data-status=live] .arandi-goals { color: var(--mint); }
+.arandi-fixture[data-status=live] .arandi-match-state::before {
+  content: "";
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  margin-right: 6px;
+  background: currentColor;
+}
+.arandi-graded { margin: 0 12px 16px 64px; }
+.arandi-graded li { gap: 5px 10px; padding-block: 4px; }
+.arandi-graded li > span:nth-child(2) { flex-basis: 110px; }
+@media (min-width: 680px) {
+  .arandi-fixture { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 16px; align-items: center; padding: 16px; }
+  .arandi-fixture-pair { gap: 16px; }
+  .arandi-fixture-pair > svg { display: none; }
+  .arandi-match-meta { text-align: right; padding: 0; }
+  .arandi-graded { margin-inline: 76px 16px; }
+}
+@media (min-width: 960px) {
+  .arandi-day:first-child > h2 { margin-top: 0; }
+}
+@media (max-width: 379px) {
+  .arandi-fixture { padding-inline: 4px; }
+  .arandi-fixture-pair { gap: 6px; }
+  .arandi-fixture-pair > svg { display: none; }
+  .arandi-team { gap: 6px; }
+  .arandi-match-meta { padding-left: 50px; font-size: .8125rem; }
+  .arandi-graded { margin-inline: 4px; }
+}
+
+/* Detail. Motif lapangan mengikuti lebar papan, skor bersumber dari status laga. */
+.arandi-detail > a:first-child, .arandi-results article a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+}
+.arandi-match-header {
+  margin-top: 8px;
+  padding: 18px clamp(12px, 3vw, 36px);
+  border-radius: 18px;
+  border: 1px solid #28464a;
+  background:
+    linear-gradient(90deg, #07161eab, transparent 40% 60%, #07161eab),
+    repeating-linear-gradient(90deg, transparent 0 8.333%, #82baa209 8.333% 16.666%),
+    var(--field);
+  text-align: center;
+}
+.arandi-match-header > p:first-child { justify-content: center; }
+.arandi-match-header > p { color: #c1d1d4; font-size: .875rem; }
+.arandi-scoreboard {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(78px, 23%) minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  padding-block: clamp(22px, 4vw, 44px);
+  margin: 14px 0;
+  border-block: 1px solid #78b9ad42;
+  font-family: var(--font-barlow), sans-serif;
+  font-size: clamp(1.2rem, 3vw, 2.5rem);
+  line-height: 1.1;
+  background: linear-gradient(90deg, transparent calc(50% - .5px), #a0d6c52e 0 calc(50% + .5px), transparent 0);
+}
+.arandi-scoreboard::before, .arandi-scoreboard::after {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  width: 8%;
+  height: 56%;
+  top: 22%;
+  border: 1px solid #78b9ad42;
+}
+.arandi-scoreboard::before { left: 0; border-left: 0; }
+.arandi-scoreboard::after { right: 0; border-right: 0; }
+.arandi-score, .arandi-side { display: grid; justify-items: center; align-content: center; gap: 10px; }
+.arandi-score {
+  position: relative;
+  font-size: clamp(1.875rem, 5vw, 4.25rem);
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+.arandi-score::before {
+  position: absolute;
+  content: "";
+  z-index: -1;
+  place-self: center;
+  width: clamp(80px, 14vw, 158px);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  border: 1px solid #78b9ad52;
+  background: #102729;
+}
+.arandi-score small { font: 600 clamp(.75rem, 1.3vw, .875rem)/1.25 var(--font-archivo), sans-serif; color: var(--mint); }
+.arandi-side > span {
+  display: grid;
+  place-items: center;
+  width: clamp(40px, 5vw, 68px);
+  aspect-ratio: .92;
+  background: var(--mint);
+  clip-path: polygon(0 0,100% 0,96% 66%,82% 84%,50% 100%,18% 84%,4% 66%);
+  font: italic 700 clamp(1.125rem, 2.5vw, 2rem)/1 var(--font-barlow), sans-serif;
+  color: #0b1821;
+}
+.arandi-side:last-child > span { background: var(--away); }
+.arandi-detail-columns, .arandi-detail > section { margin-top: 32px; }
+.arandi-detail-columns > div { min-width: 0; }
+.arandi-detail-columns section { margin: 0 0 32px; }
+.arandi-detail-columns section:last-child { margin-bottom: 0; }
+.arandi-detail-evidence { margin-top: 36px; }
+.arandi-detail .arandi-section-head + div { margin-top: 16px; }
+.arandi-detail-evidence table th { padding-bottom: 10px; }
+.arandi-detail-evidence table td { padding-block: 10px; }
+.arandi-detail-evidence table tbody tr:hover { background: var(--bench); }
+.arandi-outcomes { margin-top: 18px; padding: clamp(12px, 2vw, 20px); background: var(--bench); border-radius: 14px; }
+.arandi-outcomes dl { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 8px; }
+.arandi-outcomes dl > div { display: flex; flex-direction: column; justify-content: space-between; gap: 6px; }
+.arandi-outcomes dl > div:nth-child(2) { text-align: center; }
+.arandi-outcomes dl > div:last-child { text-align: right; }
+.arandi-outcomes dt { color: var(--muted); font-size: .8125rem; line-height: 1.35; }
+.arandi-outcomes dd { font: 700 clamp(1.5rem, 3vw, 2.25rem)/1.1 var(--font-barlow), sans-serif; }
+.arandi-outcomes dl > div:first-child dd { color: var(--mint); }
+.arandi-outcomes dl > div:last-child dd { color: var(--away); }
+.arandi-odds-track { display: flex; gap: 3px; height: 7px; margin-top: 16px; border-radius: 8px; overflow: hidden; }
+.arandi-odds-track span { flex-basis: 0; background: var(--muted); }
+.arandi-odds-track span:first-child { background: var(--mint); }
+.arandi-odds-track span:last-child { background: var(--away); }
+.arandi-action { margin-top: 16px; font-size: .875rem; }
+.arandi-action:hover { background: #ffc78f; }
+.arandi-issued { margin-top: 20px; }
+.arandi-issued > li { padding-block: 14px; }
+.arandi-issued > li > div { gap: 6px 12px; }
+.arandi-issued > li > div > span:nth-child(2) { font-weight: 600; flex-basis: 120px; }
+.arandi-issued > li > div > span:nth-child(3) { max-width: 100%; display: grid; }
+.arandi-issued .text-accent { font-size: 1.125rem; }
+.arandi-detail > section > .grid { gap: 24px; margin-top: 18px; }
+.arandi-detail > section > .grid > div > div { flex-wrap: wrap; }
+.arandi-detail > section li { flex-wrap: wrap; row-gap: 4px; }
+@media (min-width: 1024px) {
+  .arandi-detail-columns {
+    display: grid;
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+    gap: 32px;
+    align-items: start;
+  }
+  .arandi-detail-evidence { padding-left: 28px; border-left: 1px solid var(--line); margin-top: 0; }
+}
+
+.arandi-detail .panel-gelap { padding: clamp(8px, 2vw, 18px); border-radius: 14px; }
+.arandi-detail .panel-gelap button:not(td button) { padding-inline: 12px; }
+.arandi-detail .panel-gelap table { margin-inline: auto; }
+.arandi-detail .panel-gelap .overflow-x-auto { margin-block: 16px; }
+
+/* Pilihan. Panel draf, daftar per pertandingan dan lembar bawah. */
+.arandi-picks > .flex { column-gap: 34px; }
+.arandi-picks [aria-label="Riwayat simulasi"] { padding: 12px 16px; margin-bottom: 24px; }
+.arandi-picks [aria-label="Riwayat simulasi"] li { padding-block: 12px; }
+.arandi-picks [aria-label="Riwayat simulasi"] summary { padding-block: 12px; }
+.arandi-picks [aria-label="Simulasi parlay"] { margin-top: 20px; padding-top: 16px; }
+.arandi-picks [aria-label="Simulasi parlay"] h3 { font: 700 1.4rem/1.15 var(--font-barlow), sans-serif; margin-bottom: 6px; }
+.arandi-picks [aria-label="Simulasi parlay"] input { padding-inline: 12px; }
+.arandi-picks [aria-label="Simulasi parlay"] button { color: var(--accent-ink); }
+.arandi-picks aside {
+  padding: 22px;
+  border: 1px solid var(--line);
+  border-top: 3px solid var(--accent);
+  border-radius: 14px;
+  background: var(--bench);
+  max-height: calc(100dvh - 72px);
+  overflow-y: auto;
+}
+.arandi-picks aside h2, .arandi-picks [role=dialog] h2 { font-size: 1.75rem; }
+.arandi-picks [aria-label="Pilihan sebelum laga"] > div:has(> label) { gap: 10px 16px; }
+.arandi-picks [aria-label="Pilihan sebelum laga"] > div:has(> button[aria-pressed]) {
+  gap: 4px 16px;
+  margin: 10px 0;
+  align-items: center;
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 6px;
+}
+.arandi-picks [aria-label="Pilihan sebelum laga"] div:has(> div > h3) { margin: 20px 0 28px; }
+.arandi-picks div:has(> h3) {
+  padding: 12px 14px;
+  border-radius: 10px 10px 0 0;
+  background: var(--rail);
+  gap: 6px 12px;
+}
+.arandi-picks h3 { font-size: 1.25rem; }
+.arandi-picks button[aria-label^="Tambah "] {
+  padding: 8px 14px;
+  min-width: 80px;
+  border-radius: 10px;
+  background: #2d241b;
+  color: var(--accent);
+  border: 1px solid #805d3a;
+  justify-content: center;
+  margin-left: auto;
+}
+.arandi-picks button[aria-label^="Tambah "]:is([aria-pressed=true],:hover:not(:disabled)) {
+  color: var(--accent-ink);
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.arandi-picks button[aria-label^="Tambah "]:disabled {
+  background: var(--rail);
+  color: var(--muted);
+  opacity: 1;
+  border-color: var(--line);
+}
+.arandi-picks li:has(button[aria-label^="Tambah "]) { padding: 12px; }
+.arandi-picks li:has(button[aria-label^="Tambah "][aria-pressed=true]) { background: #211b14; }
+.arandi-picks li > span:has(button[aria-label^="Tambah "]) { gap: 8px 12px; }
+.arandi-picks li > span:has(button[aria-label^="Tambah "]) > .tabular-nums {
+  font-size: 1.25rem;
+  color: var(--ink);
+}
+.arandi-picks .fixed:has(> .ringkasan-masuk) {
+  bottom: calc(var(--dock) + env(safe-area-inset-bottom));
+  background: #11232c;
+  border-top: 1px solid #455a66;
+  padding: 10px var(--gutter);
+}
+.arandi-picks .ringkasan-masuk button {
+  background: var(--accent);
+  color: #141310;
+  padding: 8px 16px;
+  border-radius: 10px;
+  font-weight: 700;
+}
+.arandi-picks .panel-masuk { background: var(--bench); padding: 20px var(--gutter) calc(20px + env(safe-area-inset-bottom)); }
+.arandi-picks [role=presentation] > button { background: #000b; }
+@media (max-width: 639px) {
+  .arandi-picks div:has(> h3) h3 { order: -1; width: 100%; }
+  .arandi-picks [aria-label="Pilihan sebelum laga"] > div:has(> button[aria-pressed]) button { font-size: .875rem; }
+  .arandi-picks [aria-label="Pilihan sebelum laga"] [role=status] { width: 100%; margin: 0; }
+}
+@media (max-width: 1023px) {
+  html:has(.ringkasan-masuk) { scroll-padding-bottom: calc(var(--dock) + 110px + env(safe-area-inset-bottom)); }
+  .arandi-picks:has(.ringkasan-masuk) { padding-bottom: 80px; }
+}
+
+/* Hasil. Ringkasan periode dan keputusan harian memiliki batas data sendiri. */
+.arandi-results > section { min-width: 0; margin-top: 28px; }
+.arandi-results > [aria-label="Keputusan tiket hari ini"] > div {
+  background: var(--bench);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 12px;
+  padding: 16px;
+}
+.arandi-results [aria-label="Keputusan tiket hari ini"] h2 { font-size: 1.4rem; }
+.arandi-results [aria-label="Keputusan tiket hari ini"] strong { color: var(--accent); }
+.arandi-results [aria-label="Keputusan tiket hari ini"] li a { gap: 10px; padding-block: 10px; }
+.arandi-results [aria-label="Periode dan filter"] details { margin-top: 12px; }
+.arandi-results [aria-label="Periode dan filter"] summary { padding-inline: 18px; border-radius: 10px; }
+.arandi-results [aria-label="Periode dan filter"] details > div { padding: 16px; border-radius: 12px; }
+.arandi-results [aria-label="Periode dan filter"] form { gap: 14px; }
+.arandi-results [aria-label="Periode dan filter"] form :is(button,a) { padding-inline: 16px; }
+.arandi-report {
+  display: grid;
+  gap: 20px;
+  padding-block: 16px 18px;
+  border-bottom: 1px solid var(--line);
+}
+.arandi-report h3, .arandi-hit-rate p:first-child { font-weight: 600; color: var(--muted); font-size: .9375rem; }
+.arandi-hit-rate p + p {
+  margin-top: 8px;
+  font: 700 clamp(1.75rem, 3.2vw, 2.5rem)/1.1 var(--font-barlow), sans-serif;
+  max-width: 24ch;
+  text-wrap: balance;
+}
+.arandi-meter { height: 7px; margin-top: 20px; border-radius: 6px; background: #303e47; overflow: hidden; }
+.arandi-meter span { display: block; height: 100%; background: var(--mint); }
+.arandi-coverage { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 8px 14px; align-items: baseline; }
+.arandi-coverage h3 { grid-column: 1/-1; }
+.arandi-coverage p, .arandi-breakdown, .arandi-audit p { font-size: .875rem; line-height: 1.55; color: var(--muted); }
+.arandi-coverage strong { text-align: right; font-size: .875rem; font-variant-numeric: tabular-nums; }
+.arandi-breakdown { margin-top: 12px; }
+.arandi-breakdown p + p, .arandi-audit p + p { margin-top: 4px; }
+.arandi-audit summary { color: var(--accent); font-weight: 500; font-size: .875rem; }
+.arandi-results [role=tablist] { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 4px; }
+.arandi-results [role=tab] {
+  padding: 8px 2px 12px;
+  flex-direction: column;
+  gap: 3px;
+  font-size: .875rem;
+}
+.arandi-results [role=tab][aria-selected=true] { background: var(--rail); border-radius: 8px 8px 0 0; }
+.arandi-results [role=tab][aria-selected=true] span { color: var(--accent); }
+.arandi-results [role=tabpanel] article { padding-block: 18px; border-color: var(--line); }
+.arandi-results [role=tabpanel] article h3 { font-size: 1.375rem; }
+.arandi-results [role=tabpanel] article li { padding-block: 12px; gap: 6px 12px; }
+.arandi-results [role=tabpanel] li > .flex > span:first-child,
+.arandi-results [role=tabpanel] article li > span:first-child { flex-basis: 140px; }
+.arandi-results [aria-label="Tiket resmi"] .truncate { white-space: normal; }
+@media (min-width: 640px) {
+  .arandi-report { grid-template-columns: 1fr 1fr; gap: 32px; align-items: start; }
+  .arandi-coverage { grid-template-columns: 1fr; gap: 2px; }
+  .arandi-coverage p { margin-top: 8px; }
+  .arandi-coverage strong { text-align: left; font-size: 1rem; }
+  .arandi-results [role=tab] { flex-direction: row; justify-content: center; gap: 10px; padding: 12px 4px; }
+}
+@media (max-width: 420px) {
+  .arandi-coverage { grid-template-columns: 1fr; gap: 2px; }
+  .arandi-coverage p { margin-top: 6px; }
+  .arandi-coverage strong { text-align: left; }
+}
+@media (min-width: 1024px) {
+  .arandi-results {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(300px, 32%);
+    grid-auto-rows: auto;
+    gap: 24px 40px;
+    align-items: start;
+  }
+  .arandi-results > .arandi-heading { grid-column: 1/-1; margin-bottom: 0; }
+  .arandi-results > section { margin: 0; grid-column: 1; }
+  .arandi-results > [aria-label="Keputusan tiket hari ini"] { grid-column: 2; grid-row: 2 / span 3; }
+  .arandi-results > :is([aria-label="Detail tiket resmi"],[aria-label="Tiket tidak ditemukan"]) { grid-column: 1/-1; grid-row: 2; }
+  .arandi-results:has(> :is([aria-label="Detail tiket resmi"],[aria-label="Tiket tidak ditemukan"])) > [aria-label="Keputusan tiket hari ini"] { grid-row: 3 / span 3; }
+  .arandi-results > :is([aria-label="Tiket resmi"],[aria-label="Uji historis"]) { grid-column: 1/-1; }
+}
+
+/* Umpan balik nonblokir dan ruang kosong. */
+.arandi-empty, .arandi-loading {
+  min-width: 0;
+  align-self: start;
+  padding: 36px 16px;
+  border: 1px dashed #465a64;
+  border-radius: 14px;
+  background: var(--bench);
+}
+.arandi-empty::before {
+  content: "";
+  display: block;
+  width: 56px;
+  height: 36px;
+  margin: 0 auto 18px;
+  border: 1.5px solid var(--mint);
+  border-radius: 5px;
+  background:
+    radial-gradient(circle, transparent 7px, var(--mint) 7px 8px, transparent 8px),
+    linear-gradient(90deg, transparent 49%, var(--mint) 49% 51%, transparent 51%);
+}
+.arandi-empty a { display: inline-flex; min-height: 44px; align-items: center; }
+.arandi-loading { border: 0; }
+.arandi-loading::after {
+  content: "";
+  display: block;
+  height: 144px;
+  margin-top: 22px;
+  background: repeating-linear-gradient(to bottom, #1d2d36 0 13px, transparent 13px 25px, #15232b 25px 36px, transparent 36px 56px);
+  mask-image: linear-gradient(to right, black 40%, transparent);
+}
+@media (forced-colors: active) {
+  .arandi-tools [aria-current=date], .arandi-dock [aria-current=page], .arandi-results [aria-selected=true] {
+    outline: 2px solid Highlight;
+    outline-offset: -3px;
+  }
+}

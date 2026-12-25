@@ -219,6 +219,29 @@ class TransportTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.remote.record("snapshots", key)
 
+    def test_free_feed_requires_an_explicit_private_profile(self):
+        private = self.root / ".env.local"
+        self.assertFalse(settings(self.root)["private_env"])
+        private.write_text("BOLA_FEED_PROFILE=free\n")
+        private.chmod(0o600)
+        info = settings(self.root)
+        self.assertEqual(info["profile"], "free")
+        self.assertEqual(info["missing"], [])
+        self.assertIn("FOOTBALL_DATA_API_TOKEN", info["unconfigured"])
+        self.assertIn("NINE_ROUTER_API_KEY", info["unconfigured"])
+        private.chmod(0o644)
+        self.assertFalse(settings(self.root)["private_env"])
+        private.chmod(0o600)
+        for data in ("", "BOLA_FEED_PROFILE=other", "BOLA_FEED_PROFILE=free\nSTATS_API_KEY=value"):
+            private.write_text(data)
+            self.assertIn("NINE_ROUTER_API_KEY", settings(self.root)["missing"])
+        private.unlink()
+        other = self.root / "alternate"
+        other.write_text("BOLA_FEED_PROFILE=free\n")
+        other.chmod(0o600)
+        private.symlink_to(other)
+        self.assertFalse(settings(self.root)["private_env"])
+
     def test_env_names_only(self):
         private = self.root / ".env.local"
         private.write_text("NINE_ROUTER_API_KEY=PRIVATE_VALUE\nSTATS_API_KEY=\n")

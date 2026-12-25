@@ -58,6 +58,8 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import Link from "next/link";
+import { RiwayatSimulasi, SimulasiParlay } from "./SimulasiParlay";
 import { GateStatus, GradeMark, Prob, EmptyState } from "../ui";
 import {
   MARKET_LABEL,
@@ -136,12 +138,14 @@ function rincianBasis(p: BuilderPick): string | null {
 async function ambilHalaman(
   filter: FilterUmpan,
   offsetLaga: number,
+  versi: string,
 ): Promise<HalamanUmpan> {
   const qs = new URLSearchParams({
     kelas: filter.kelas,
     q: filter.q,
     tanggal: filter.tanggal,
     offset: String(offsetLaga),
+    versi,
     batas: String(LAGA_PER_HALAMAN),
   });
   const res = await fetch(`/api/pilihan?${qs}`);
@@ -209,6 +213,7 @@ export default function ParlayBuilder({
   // respons yang datang terlambat untuk saringan lama dibuang.
   const paramsRef = useRef<FilterUmpan>(FILTER_UMPAN_BAWAAN);
   const seqRef = useRef(0);
+  const versiRef = useRef(awal.versi ?? "");
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Cache matriks lazy: id paket → matriks. Hanya ditulis untuk dua
   // keadaan akhir dari server: matriksnya ("berhasil") atau null
@@ -380,10 +385,11 @@ export default function ParlayBuilder({
     (filterBaru: FilterUmpan, offsetLaga: number, mode: "ganti" | "tambah") => {
       const seq = ++seqRef.current;
       setMemuat(true);
-      ambilHalaman(filterBaru, offsetLaga)
+      ambilHalaman(filterBaru, offsetLaga, versiRef.current)
         .then((hal) => {
           if (seq !== seqRef.current) return;
-          setDaftar((cur) => (mode === "ganti" ? hal.pilihan : [...cur, ...hal.pilihan]));
+          versiRef.current = hal.versi ?? "";
+          setDaftar((cur) => (mode === "ganti" || hal.gantiDaftar ? hal.pilihan : [...cur, ...hal.pilihan]));
           setTotalPilihan(hal.totalPilihan);
           setTotalLaga(hal.totalLaga);
           setGagalMuat(false);
@@ -452,7 +458,9 @@ export default function ParlayBuilder({
   // pastikanMatriks, hanya yang diperlukan gabungan.
   const drafMentah = useSyncExternalStore(
     () => () => {},
-    () => window.localStorage.getItem(KUNCI_DRAF),
+    () => {
+      try { return window.localStorage.getItem(KUNCI_DRAF); } catch { return null; }
+    },
     () => null,
   );
   const pulihRef = useRef(false);
@@ -476,9 +484,9 @@ export default function ParlayBuilder({
         if (d.pilihan.length > 0) {
           selectedRef.current = d.pilihan;
           setSelected(d.pilihan);
-          tulisDraf(d.pilihan);
           pastikanMatriks(d.pilihan);
         }
+        tulisDraf(d.pilihan);
         setHilang(d.hilang);
       })
       .catch(() => {
@@ -514,7 +522,7 @@ export default function ParlayBuilder({
     [selected, nowMs],
   );
   const aktif = useMemo(
-    () => selected.filter((p) => !kedaluwarsa.has(p.key)),
+    () => selected.filter((p) => !p.konflik && !kedaluwarsa.has(p.key)),
     [selected, kedaluwarsa],
   );
   const lagaUnik = useMemo(() => new Set(aktif.map((p) => p.fixtureUid)).size, [aktif]);
@@ -564,7 +572,7 @@ export default function ParlayBuilder({
     [aktif, nowMs, keadaanMatriks],
   );
 
-  function toggle(p: BuilderPick) {
+  function toggle(p: BuilderPick, saatKlik: number) {
     const cur = selectedRef.current;
     // Menghapus selalu boleh — yang terkunci hanya MENAMBAH (U04).
     if (cur.some((s) => s.key === p.key)) {
@@ -573,7 +581,7 @@ export default function ParlayBuilder({
     }
     // Pilihan berkonflik edisi tidak pernah masuk gabungan (brief §4).
     if (p.konflik) return;
-    if (sudahMulai(p.kickoffUtc, nowMs)) return;
+    if (sudahMulai(p.kickoffUtc, saatKlik)) return;
     if (cur.length >= MAX_PICKS) return;
     // Idempoten (§3D.4): kejadian semantik yang sama — termasuk yang
     // masuk lewat alias provider lain — tidak pernah ditambah dua kali.
@@ -651,7 +659,7 @@ export default function ParlayBuilder({
                   <Prob value={p.prob} className="text-sm" />
                   <button
                     type="button"
-                    onClick={() => toggle(p)}
+                    onClick={() => toggle(p, Date.now())}
                     aria-label={`Hapus ${label}, ${p.home} vs ${p.away}, dari Pilihanmu`}
                     className="flex min-h-[44px] shrink-0 items-center px-1 text-sm text-mid-gray transition-colors hover:text-brick"
                   >
@@ -740,6 +748,13 @@ export default function ParlayBuilder({
               berbeda, perhitungan menganggap hasilnya saling independen.
             </p>
 
+            <SimulasiParlay
+              key={JSON.stringify(selected.map((p) => p.key))}
+              ids={selected.map((p) => p.key)}
+              unik={lagaUnik}
+              peluang={result.combined}
+            />
+
             <button
               type="button"
               onClick={() => terapkanSeleksi([])}
@@ -776,7 +791,7 @@ export default function ParlayBuilder({
     <div className="flex flex-col gap-12 lg:grid lg:grid-cols-[minmax(0,1fr)_340px] lg:items-start lg:gap-14">
       {/* ------------------------------------------- ringkasan desktop */}
       <aside
-        className="order-1 hidden lg:order-2 lg:block lg:sticky lg:top-10 lg:border-l lg:border-hairline/60 lg:pl-10"
+        className="order-1 hidden lg:order-2 lg:block lg:sticky lg:top-24 lg:max-h-[calc(100dvh-8rem)] lg:overflow-y-auto lg:border-l lg:border-hairline/60 lg:pl-10"
         aria-label="Pilihanmu"
       >
         {kepalaRingkasan}
@@ -785,6 +800,7 @@ export default function ParlayBuilder({
 
       {/* ------------------------------------------------------ daftar */}
       <section className="order-2 min-w-0 lg:order-1" aria-label="Pilihan sebelum laga">
+        <RiwayatSimulasi />
         {/* Kontrol: pencarian, tanggal, filter kelas (§3D.1).
             Brief upgrade P1: pada layar sempit pencarian dan tanggal
             SATU KOLOM eksplisit (bertumpuk), bukan hasil bungkusan
@@ -852,7 +868,7 @@ export default function ParlayBuilder({
         {hilang > 0 && (
           <p className="mt-2 max-w-2xl text-[13px] leading-relaxed text-mid-gray">
             {int(hilang)} pilihan dari draf tersimpan tidak lagi tersedia dan sudah
-            dikeluarkan dari draf.
+            dikeluarkan dari draf. Pilih ulang dari daftar resmi.
           </p>
         )}
 
@@ -881,7 +897,13 @@ export default function ParlayBuilder({
                     </span>
                     <span className="text-[13px] text-faint">{tanggalWib(head.kickoffUtc)}</span>
                     <h3 className="font-display text-[17px] font-medium text-ink">
-                      {head.home} <span className="font-normal text-faint">vs</span> {head.away}
+                      <Link
+                        href={`/pertandingan/${encodeURIComponent(head.matchId)}?asal=pilihan`}
+                        prefetch={false}
+                        className="inline-flex min-h-[44px] flex-wrap items-center gap-x-1 hover:text-accent"
+                      >
+                        {head.home} <span className="font-normal text-faint">vs</span> {head.away}
+                      </Link>
                     </h3>
                     {head.competitionName && (
                       <span className="text-[13px] text-faint">{head.competitionName}</span>
@@ -935,7 +957,7 @@ export default function ParlayBuilder({
                               aria-pressed={active}
                               aria-label={`Tambah ${label}, ${p.home} vs ${p.away}`}
                               disabled={mulai || !!p.konflik || (!active && full)}
-                              onClick={() => toggle(p)}
+                              onClick={() => toggle(p, Date.now())}
                               className={`ml-auto flex min-h-[44px] shrink-0 items-center px-2 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 sm:ml-0 ${
                                 active ? "text-mid-gray hover:text-ink" : "text-accent-deep hover:text-ink"
                               }`}

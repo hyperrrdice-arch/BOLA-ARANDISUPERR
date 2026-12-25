@@ -148,5 +148,43 @@ class MergeTest(unittest.TestCase):
                 daily.run(self.home, self.home)
         self.assertEqual(daily.targets(self.cache, self.live, date.fromisoformat(DAY)), ["ABC"])
         (self.home / "instance.json").write_text('{"phase":"active"}')
-        self.assertEqual(daily.run(self.home, self.home, seed=True)["graded"], 1)
+        res = daily.run(self.home, self.home, seed=True)
+        self.assertEqual(res["graded"], 1)
         self.assertTrue((self.live / "state/backup.request").exists())
+        marker = self.live / "state/goal-settlement.request"
+        self.assertTrue(marker.exists())
+        payload = json.loads(marker.read_text(encoding="utf-8"))
+        self.assertEqual((payload["version"], payload["source"], payload["matches_added"], payload["attempts"]),
+                         (1, "goal", 1, 0))
+        # Idempoten: larian kedua tanpa matches_added baru tidak mengganti penanda yang belum dikonsumsi.
+        marker.unlink()
+        res2 = daily.run(self.home, self.home, seed=True)
+        self.assertEqual(res2["matches_added"], 0)
+        self.assertFalse(marker.exists())
+
+    def test_settlement_survives_after_commit_interruption(self):
+        (self.home / "instance.json").write_text('{"phase":"active"}')
+        marker = self.live / "state/goal-settlement.request"
+        with patch.object(sync, "grade", side_effect=RuntimeError("terputus")):
+            with self.assertRaisesRegex(RuntimeError, "terputus"):
+                daily.run(self.home, self.home, seed=True)
+        request = marker.read_bytes()
+        self.assertEqual(daily.run(self.home, self.home, seed=True)["matches_added"], 0)
+        self.assertEqual(marker.read_bytes(), request)
+
+    def test_settlement_marker_failure_rolls_back(self):
+        (self.home / "instance.json").write_text('{"phase":"active"}')
+        with patch.object(daily, "_record_settlement_request", side_effect=OSError("gagal")):
+            with self.assertRaisesRegex(OSError, "gagal"):
+                daily.run(self.home, self.home, seed=True)
+        self.assertEqual(daily.run(self.home, self.home, seed=True)["matches_added"], 1)
+
+    def test_settlement_marker_accumulates_when_pending(self):
+        marker = self.live / "state/goal-settlement.request"
+        marker.write_text(json.dumps({
+            "version": 1, "request_id": "old", "source": "goal", "matches_added": 3, "graded": 2, "attempts": 2,
+        }))
+        daily._record_settlement_request(self.live / "state", 4)
+        updated = json.loads(marker.read_text(encoding="utf-8"))
+        self.assertEqual((updated["matches_added"], updated["attempts"]), (7, 0))
+        self.assertNotEqual(updated["request_id"], "old")

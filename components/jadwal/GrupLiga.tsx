@@ -34,7 +34,7 @@ export default function GrupLiga({
 }) {
   const [terbuka, setTerbuka] = useState(true);
   return (
-    <div className="mt-6 overflow-hidden rounded-[14px] border border-garis bg-gelap">
+    <div className="arandi-league">
       <h3>
         <button
           type="button"
@@ -58,7 +58,9 @@ export default function GrupLiga({
               className="inline-block text-faint transition-transform duration-[var(--duration-micro)]"
               style={{ transform: terbuka ? "rotate(0deg)" : "rotate(-90deg)" }}
             >
-              ▾
+              <svg width="18" height="18" viewBox="0 0 20 20" fill="none">
+                <path d="m5 8 5 5 5-5" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+              </svg>
             </span>
           </span>
         </button>

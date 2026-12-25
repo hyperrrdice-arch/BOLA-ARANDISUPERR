@@ -2,6 +2,7 @@
 
 import { useEffect } from "react";
 import Link from "next/link";
+import TautanKembali404 from "@/components/jadwal/TautanKembali404";
 
 /**
  * Batas kegagalan LOKAL segmen detail (butir review 1): satu payload
@@ -29,7 +30,7 @@ export default function DetailError({
       >
         ← Jadwal pertandingan
       </Link>
-      <div className="py-16 text-center">
+      <div className="arandi-empty text-center">
         <p className="text-[17px] font-medium text-ink">Analisis laga ini gagal dimuat</p>
         <p className="mx-auto mt-2 max-w-md text-sm leading-relaxed text-mid-gray">
           Data laga ini tidak bisa ditampilkan saat ini. Laga lain di jadwal tidak
@@ -43,12 +44,7 @@ export default function DetailError({
           >
             Coba lagi
           </button>
-          <Link
-            href="/pertandingan"
-            className="text-[15px] font-medium text-ink hover:text-accent"
-          >
-            Kembali ke jadwal <span className="text-accent">→</span>
-          </Link>
+          <TautanKembali404 />
         </p>
       </div>
     </div>

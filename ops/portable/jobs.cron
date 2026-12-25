@@ -3,3 +3,6 @@
 21 4,16 * * * flock -n /app/state/jobs.lock ./node_modules/.bin/tsx scripts/recover-jobs.ts run refresh
 0 9,18 * * * flock -n /app/state/jobs.lock ./node_modules/.bin/tsx scripts/recover-jobs.ts run odds
 10 14 * * * flock -n /app/state/jobs.lock ./node_modules/.bin/tsx scripts/recover-jobs.ts run fix4
+# Consumer lokal untuk penanda GOAL (07.15 WIB) agar penilaian picks tidak menunggu 16.21 WIB.
+# Tanpa API call, diabaikan otomatis bila penanda tidak ada.
+*/10 * * * * sh -c 'test ! -f /app/state/goal-settlement.request || flock -n /app/state/jobs.lock node ops/goal/settle-pending.mjs'

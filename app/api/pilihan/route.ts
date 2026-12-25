@@ -10,7 +10,11 @@
  *
  * Parameter: kelas=AB|A|ALL, q=<teks>, tanggal=YYYY-MM-DD,
  * offset=<kelompok>, batas=<kelompok per halaman>.
+ * Klien berversi mengirim versi=<nilai terakhir> (kosong untuk SSR awal).
+ * Jika hasil berubah saat menambah halaman, respons memuat ulang prefiks
+ * hingga offset + batas dan menandainya dengan gantiDaftar.
  */
+import { createHash } from "node:crypto";
 import { jsonResponse } from "@/lib/http-json";
 import { daftarPilihanPraLaga } from "@/lib/web/rekam";
 import {
@@ -29,10 +33,18 @@ export async function GET(req: Request) {
     q: searchParams.get("q") ?? "",
     tanggal: searchParams.get("tanggal") ?? "",
   };
-  const offset = Math.max(0, Math.floor(Number(searchParams.get("offset")) || 0));
+  const offsetMentah = Number(searchParams.get("offset"));
+  const offset = Number.isFinite(offsetMentah) ? Math.max(0, Math.floor(offsetMentah)) : 0;
   const batasMentah = Math.floor(Number(searchParams.get("batas")) || LAGA_PER_HALAMAN);
   const batas = Math.min(Math.max(batasMentah, 1), 100);
 
   const umpan = daftarPilihanPraLaga(new Date().toISOString());
-  return jsonResponse(req, halamanUmpan(umpan, filter, offset, batas));
+  const versiKlien = searchParams.get("versi");
+  const paginasi = versiKlien === null ? undefined : {
+    versiKlien,
+    buatVersi: (isi: string) => createHash("sha256").update(isi).digest("hex"),
+  };
+  return jsonResponse(req, halamanUmpan(umpan, filter, offset, batas, paginasi), {
+    headers: { "Cache-Control": "no-store" },
+  });
 }

@@ -1,4 +1,4 @@
-# Football Pre-Match Analyst — Safe-Bet Parlay Finder
+# Arandi Bola · Football Pre-Match Analyst
 
 > Find the **highest-probability outcomes** in football, grade them honestly,
 > and build parlays out of the selections most likely to land.
@@ -8,12 +8,10 @@
 ![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178C6)
 ![Data](https://img.shields.io/badge/data-free%20feeds%20only-success)
 
-A pre-match football analytics app with one job: **safe bets for parlays**.
-It is deliberately *not* a value-bet hunter and *not* a beat-the-market tool.
-Selections are ranked by model probability plus cross-source agreement
-(model × market × archived prediction panel) as a safety signal.
-Expected value and Kelly sizing exist only as secondary notes — they never
-gate a decision.
+Explore published predictions, check pre-match prices and follow settled results.
+The model ranks selections using probability and agreement across sources.
+A high probability alone does not establish profitability. See the
+[parlay testing guide](docs/UJI-PARLAY.md) for the simulator and historical replay.
 
 **The golden rule:** every number comes from deterministic quantitative code
 (`lib/quant/*`). No LLM ever computes or invents a figure; the language model
@@ -37,10 +35,10 @@ layer only narrates a verdict on top of the finished quant package.
   pre-registered out-of-sample gate that is never loosened. The gate is a
   **label, not a limiter**: picks from uncalibrated leagues are published
   with their status attached, never hidden and never silently upgraded.
-- **Builds parlay suggestions** (a safer 3-selection slip and a standard
-  4-selection slip) and always shows the combined probability as an honest
-  range — the independence product is labelled an upper bound, because the
-  lab measured it overstating survival by ~1.5–4 points.
+- **Tracks simulated parlays** from 2–10 distinct fixtures in the browser.
+  The estimate assumes independent match outcomes. Historical replay keeps
+  official FIX-4 decisions separate and requires full pre-match pricing to
+  estimate net returns.
 - **Keeps a public proof ledger.** Every live pick is written to a ledger
   and resolved against real results; the record page shows hit-rates split
   by grade *and* by gate segment, so a blended headline can never flatter

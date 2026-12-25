@@ -30,6 +30,7 @@ import {
   jamWibOnly,
   labelPilihan,
   labelVerdik,
+  pct,
   tanggalJamWib,
 } from "@/lib/web/format";
 import { labelStatus } from "@/lib/web/status";
@@ -146,12 +147,22 @@ export default function BarisJadwal({
       ? `Skor saat laga dihentikan ${skor.home}–${skor.away}`
       : `Skor ${skor.home}–${skor.away}`
     : null;
+  let analisaAksesibel: string | null = null;
+  if (mode === "analisa" && tampilProb && leg && !metaStatus) {
+    const nama = labelPilihan(leg.market, leg.selection, item.home, item.away);
+    const angka = resmi ? resmi.prob : leg.effective_prob;
+    const basis = resmi?.label_basis ?? "Paket terbaru, belum terbit resmi";
+    analisaAksesibel = konflik
+      ? `${nama}, dua sumber berbeda angka`
+      : `${nama}, ${pct(angka)}, ${basis}, kelas ${leg.grade}`;
+  }
   const ariaLabel = [
     `${item.home} melawan ${item.away}`,
     item.competition_name,
     tanggalJamWib(item.kickoff_utc, tz),
     statusAksesibel,
     skorAksesibel,
+    analisaAksesibel,
   ]
     .filter((x): x is string => Boolean(x))
     .join(", ");
@@ -194,7 +205,7 @@ export default function BarisJadwal({
             {labelPilihan(leg.market, leg.selection, item.home, item.away)}
           </span>
         )}
-        <span className="block text-[12px] text-faint">
+        <span className="arandi-analysis-basis">
           Pilihan terkuat · Kelas {leg.grade}
           {counts && <> · {counts}</>}
           {identitasAngka}
@@ -208,8 +219,9 @@ export default function BarisJadwal({
 
   const meta = metaStatus ?? metaAnalisa;
   return (
-    <div className="border-t border-hairline/50 py-4 first:border-t-0">
+    <div className="arandi-fixture-row">
       <BarisLaga
+        status={item.status}
         href={hrefDetail(item, filter, mode)}
         ariaLabel={ariaLabel}
         jam={jamWibOnly(item.kickoff_utc, tz)}
@@ -227,7 +239,7 @@ export default function BarisJadwal({
         meta={meta ?? undefined}
       />
       {picks.length > 0 && (
-        <ul className="mt-3 space-y-1.5 pl-[64px] sm:pl-[76px]">
+        <ul className="arandi-graded" aria-label="Peluang model dan hasil pilihan">
           {/* flex-wrap pada li: pada lebar ekstrem (teks 200%) persen +
               verdik turun ke baris berikut ketimbang meluapkan baris
               laga; tak berubah pada lebar brief. */}
@@ -237,7 +249,7 @@ export default function BarisJadwal({
               <span className="min-w-0 flex-1 break-words text-ink-soft">
                 {labelPilihan(p.market, p.selection, item.home, item.away)}
               </span>
-              <Prob value={p.model_prob} className="text-[13px]" />
+              <span className="text-[13px] text-mid-gray">Model <Prob value={p.model_prob} /></span>
               <span
                 className={`text-[13px] font-medium ${
                   p.hit === 1 ? "text-sage" : p.hit === 0 ? "text-brick" : "text-faint"

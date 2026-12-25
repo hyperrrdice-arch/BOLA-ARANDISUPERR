@@ -8,8 +8,7 @@
  * supaya shell halaman bisa prerender.
  *
  * Detail laga (/pertandingan/[matchId]) mewarisi tab asal daftarnya:
- * query `asal=analisa` membuat Analisa aktif; tanpa asal eksplisit
- * (termasuk tautan lama dari Pilihan/Hasil) Jadwal yang aktif.
+ * asal eksplisit menandai tab pemanggil. Tautan lama kembali ke Jadwal.
  * Pembacaan query hidup di komponen ini — boundary nav yang memang
  * sudah dibungkus Suspense oleh TopBar.
  */
@@ -31,6 +30,8 @@ export function tabAktif(path: string | null, asal: string | null): string | nul
   if (path === "/analisa") return "/analisa";
   if (path === "/pertandingan") return "/pertandingan";
   if (path.startsWith("/pertandingan/")) {
+    if (asal === "pilihan") return "/pilihan";
+    if (asal === "hasil") return "/bukti";
     return asal === "analisa" ? "/analisa" : "/pertandingan";
   }
   if (path === "/pilihan" || path.startsWith("/pilihan/")) return "/pilihan";
@@ -54,6 +55,23 @@ function prefetchDaftar(path: string | null, href: string): boolean | undefined 
   return undefined;
 }
 
+const ikonTab: Record<string, string> = {
+  "/": "M3 10.5 12 3l9 7.5V21h-6v-7H9v7H3Z",
+  "/analisa": "M3 20h18M5 16v-4m7 4V9m7 7V6M4 8l5-4 4 1 6-3",
+  "/pertandingan": "M4 5h16v16H4zM8 3v4m8-4v4M4 10h16M8 14h1m3 0h1m3 0h.1M8 17h1m3 0h1",
+  "/pilihan": "M3 5h18v5a2 2 0 0 0 0 4v5H3v-5a2 2 0 0 0 0-4zM8 12l3 3 5-6",
+  "/bukti": "M6 3h12v6a6 6 0 0 1-12 0zM6 5H2v2q0 6 5 6m11-8h4v2q0 6-5 6m-5 2v5m-4 1h8",
+};
+
+function IkonTab({ href }: { href: string }) {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 24 24" width="21" height="21" fill="none"
+      stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+      <path d={ikonTab[href]} />
+    </svg>
+  );
+}
+
 /* ---------------------------------------------------------- desktop */
 
 const KELAS_DESKTOP =
@@ -61,7 +79,7 @@ const KELAS_DESKTOP =
 
 export function NavStatic() {
   return (
-    <nav aria-label="Utama" className="hidden items-center gap-7 md:flex">
+    <nav aria-label="Utama" className="arandi-nav hidden items-center md:flex">
       {ITEMS.map((it) => (
         <Link key={it.href} href={it.href} className={`${KELAS_DESKTOP} text-sekunder hover:text-tinta`}>
           {it.label}
@@ -75,7 +93,7 @@ export default function NavClient() {
   const path = usePathname();
   const aktif = useTabAktif();
   return (
-    <nav aria-label="Utama" className="hidden items-center gap-7 md:flex">
+    <nav aria-label="Utama" className="arandi-nav hidden items-center md:flex">
       {ITEMS.map((it) => {
         const on = aktif === it.href;
         return (
@@ -126,6 +144,7 @@ function SelBawah({
       }`}
     >
       {on && <span aria-hidden="true" className="absolute inset-x-3 top-0 h-[3px] bg-jingga" />}
+      <IkonTab href={href} />
       {label}
     </Link>
   );
@@ -135,7 +154,7 @@ export function BottomNavStatic() {
   return (
     <nav
       aria-label="Utama"
-      className="fixed inset-x-0 bottom-0 z-40 border-t border-garis bg-kertas md:hidden"
+      className="arandi-dock fixed inset-x-0 bottom-0 z-40 md:hidden"
     >
       <div className="grid grid-cols-5 pb-[env(safe-area-inset-bottom)]">
         {ITEMS.map((it) => (
@@ -152,7 +171,7 @@ export function BottomNavClient() {
   return (
     <nav
       aria-label="Utama"
-      className="fixed inset-x-0 bottom-0 z-40 border-t border-garis bg-kertas md:hidden"
+      className="arandi-dock fixed inset-x-0 bottom-0 z-40 md:hidden"
     >
       <div className="grid grid-cols-5 pb-[env(safe-area-inset-bottom)]">
         {ITEMS.map((it) => (
@@ -178,7 +197,7 @@ export function BottomNavClient() {
  * perilaku warisan).
  */
 const KELAS_CARI =
-  "ml-auto inline-flex min-h-[44px] items-center gap-2 text-[15px] whitespace-nowrap text-sekunder transition-colors duration-[var(--duration-micro)] hover:text-tinta";
+  "arandi-search ml-auto inline-flex min-h-[44px] items-center gap-2 text-[15px] whitespace-nowrap text-sekunder transition-colors duration-[var(--duration-micro)] hover:text-tinta";
 
 function IkonCari() {
   return (
@@ -208,8 +227,20 @@ export function CariTimStatic() {
 
 export function CariTimClient() {
   const path = usePathname();
+  const daftar = path === "/analisa" || path === "/pertandingan" || path === "/pilihan";
   return (
-    <Link href={path === "/analisa" ? "/analisa" : "/pertandingan"} className={KELAS_CARI}>
+    <Link
+      href={daftar ? "#cari-laga" : "/pertandingan#cari-laga"}
+      className={KELAS_CARI}
+      onClick={(event) => {
+        const field = document.querySelector<HTMLInputElement>("#cari-laga input[type=search]");
+        if (field) {
+          event.preventDefault();
+          field.focus();
+          field.scrollIntoView({ block: "center" });
+        }
+      }}
+    >
       <IkonCari />
       Cari tim
     </Link>
