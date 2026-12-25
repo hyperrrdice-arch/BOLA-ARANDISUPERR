@@ -10,6 +10,7 @@
  * Keluaran: satu baris `PROBE_JSON{...}` berisi { status, headers, body }.
  * Skenario: lihat tests/test-api-contract.ts.
  */
+import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import path from "node:path";
 import { buildCoreSchemas } from "./fixture-env";
@@ -89,6 +90,7 @@ function xbetResponse(): Response {
       throw new Error("network down");
     case "b-get-ok":
     case "b-post-llmfail":
+    case "b-post-no-router":
       return jsonRes(200, { data: [XBET_MARKET] });
     case "b-post-empty":
       return jsonRes(200, { data: [] });
@@ -99,14 +101,27 @@ function xbetResponse(): Response {
   }
 }
 
-globalThis.fetch = (async (input: unknown) => {
+let fetchCount = 0;
+globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
+  fetchCount++;
   const url =
     typeof input === "string"
       ? input
       : input instanceof URL
         ? input.toString()
         : (input as { url: string }).url;
-  if (url.includes("router.fixture.invalid")) {
+  if (url === "http://router.fixture.invalid/v1/chat/completions") {
+    if (scenario === "a-runtime-router") {
+      assert.equal(new Headers(init?.headers).get("authorization"), "Bearer fixture-router-key");
+      const payload = JSON.parse(String(init?.body));
+      assert.equal(payload.model, "fixture-planner");
+      assert.equal(payload.stream, false);
+      return jsonRes(200, {
+        id: "fixture-completion",
+        model: "fixture-planner",
+        choices: [{ index: 0, message: { role: "assistant", content: "fixture planner selesai" }, finish_reason: "stop" }],
+      });
+    }
     throw new Error("router unreachable");
   }
   if (url.includes("api.thestatsapi.com")) return statsResponse(url);
@@ -119,6 +134,8 @@ globalThis.fetch = (async (input: unknown) => {
 // ---------------------------------------------------------------------------
 
 async function main(): Promise<void> {
+if (process.env.NINE_ROUTER_BASE_URL === "") delete process.env.NINE_ROUTER_BASE_URL;
+if (process.env.NINE_ROUTER_API_KEY === "") delete process.env.NINE_ROUTER_API_KEY;
 await buildCoreSchemas();
 const dataDir = path.join(process.cwd(), "data");
 
@@ -230,6 +247,7 @@ switch (scenario) {
     break;
   }
   case "b-post-empty":
+  case "b-post-no-router":
   case "b-post-llmfail": {
     const { POST } = await import("../../app/api/betting/route");
     res = await POST(
@@ -251,8 +269,25 @@ switch (scenario) {
     res = await GET(new Request(`${BASE}/api/agent?match_id=sm_agent_1`));
     break;
   }
+  case "a-no-router-url":
+  case "a-no-router-key":
+  case "a-invalid-router-url":
+  case "a-invalid-router-key":
+  case "a-runtime-router":
   case "a-fail": {
     const { GET } = await import("../../app/api/agent/route");
+    if (scenario === "a-no-router-url") {
+      const { orchestrate5AgentSyndicate } = await import("../../lib/syndicate-orchestrator");
+      await assert.rejects(
+        orchestrate5AgentSyndicate({ matchSummary: "", intel: {}, quantPackage: {} }),
+        /NINE_ROUTER_BASE_URL/
+      );
+    }
+    if (scenario === "a-runtime-router") {
+      process.env.NINE_ROUTER_BASE_URL = "http://router.fixture.invalid/v1/";
+      process.env.NINE_ROUTER_API_KEY = "fixture-router-key";
+      process.env.MODEL_PLANNER = "fixture-planner";
+    }
     res = await GET(new Request(`${BASE}/api/agent?match_id=sm_tidakada`));
     break;
   }
@@ -264,6 +299,7 @@ const body = await res.json().catch(() => null);
 console.log(
   `PROBE_JSON${JSON.stringify({
     status: res.status,
+    fetchCount,
     cacheHeader: res.headers.get("x-analysis-cache"),
     body,
   })}`,

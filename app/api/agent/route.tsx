@@ -9,7 +9,7 @@ import {
   insertSnapshot,
   deriveMarketKey,
 } from "@/lib/db/analysis-snapshot";
-import { PLANNER } from "@/lib/llm/models";
+import { EnvironmentConfigurationError, PLANNER } from "@/lib/llm/models";
 import appPkg from "../../../package.json";
 
 /** Window staleness cache hasil analisis (ms). Percobaan ulang dalam window ini dilayani dari DB. */
@@ -250,6 +250,9 @@ export async function GET(req: Request) {
         { error: "Analisis dibatalkan oleh client (koneksi ditutup)." },
         { status: 499 }
       );
+    }
+    if (err instanceof EnvironmentConfigurationError) {
+      return jsonResponse(req, { error: err.message }, { status: 503 });
     }
     console.error(`[Planner] Loop gagal:`, err);
     return jsonResponse(req, 

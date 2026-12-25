@@ -1,6 +1,6 @@
 import { generateText } from "ai";
 import { STATS_FETCHER } from "./llm/models";
-import { nineRouter } from "@/lib/agent/llm";
+import { createNineRouterClient } from "@/lib/agent/llm";
 import { cachedStatsGet, getStatsCacheMetrics } from "@/lib/stats-cache";
 import {
   validateAndSanitizeMatchData,
@@ -49,10 +49,6 @@ function buildOfflineMatchRes(matchId: string): { matchRes: any; oddsRes: any } 
  * untuk mengevaluasi konteks laga dan memutuskan secara cerdas endpoint TheStatsAPI mana
  * yang wajib dipanggil vs yang dilewati demi menghemat kuota API.
  */
-
-// Klien 9Router tunggal: lihat lib/agent/llm.ts (customFetch non-streaming + failover).
-
-const MODEL_DISPATCHER = STATS_FETCHER.MODEL_DISPATCHER;
 
 export interface DispatcherDecision {
   fetch_referee: boolean;
@@ -115,6 +111,7 @@ async function planFetchWithLightweightAgent(
   hoursUntilKickoff: number,
   status: string
 ): Promise<{ decision: DispatcherDecision; modelUsed: string }> {
+  const modelDispatcher = STATS_FETCHER.MODEL_DISPATCHER;
   const heuristic = getHeuristicDecision(hoursUntilKickoff, status);
 
   // Shortcut PLAN-D: dispatcher LLM selalu kalah dari timeout 2.5s di lingkungan lokal
@@ -123,11 +120,12 @@ async function planFetchWithLightweightAgent(
   if (process.env.DISPATCHER_LLM !== "1") {
     return {
       decision: heuristic,
-      modelUsed: `${MODEL_DISPATCHER} (fast heuristic fallback)`,
+      modelUsed: `${modelDispatcher} (fast heuristic fallback)`,
     };
   }
 
   try {
+    const nineRouter = createNineRouterClient();
     const prompt =
       `Kamu adalah API DISPATCHER PLANNER untuk TheStatsAPI sepak bola.\n` +
       `Pertandingan: ${homeTeam} vs ${awayTeam}\n` +
@@ -149,7 +147,7 @@ async function planFetchWithLightweightAgent(
     });
 
     const callPromise = generateText({
-      model: nineRouter.chat(MODEL_DISPATCHER),
+      model: nineRouter.chat(modelDispatcher),
       system: "Balas hanya JSON valid murni tanpa markdown formatting.",
       prompt,
     });
@@ -174,13 +172,13 @@ async function planFetchWithLightweightAgent(
         cache_ttl_minutes: Number(parsed.cache_ttl_minutes) || heuristic.cache_ttl_minutes,
         reasoning: String(parsed.reasoning || "Dianalisis oleh AI Dispatcher"),
       },
-      modelUsed: MODEL_DISPATCHER,
+      modelUsed: modelDispatcher,
     };
   } catch (err) {
     console.log(`[Dispatcher Agent] Menggunakan heuristic fallback (${err instanceof Error ? err.message : err})`);
     return {
       decision: heuristic,
-      modelUsed: `${MODEL_DISPATCHER} (fast heuristic fallback)`,
+      modelUsed: `${modelDispatcher} (fast heuristic fallback)`,
     };
   }
 }
