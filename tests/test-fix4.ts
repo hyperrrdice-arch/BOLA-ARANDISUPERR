@@ -161,12 +161,32 @@ async function main(): Promise<void> {
           fits: [],
           aliases: [{ system: "sm", id: "9999" }],
         },
+        {
+          canonical_id: "sm:564",
+          name: "La Liga",
+          aliases: [{ system: "legacy-div", id: "SP1" }],
+        },
       ],
     }),
   );
   fs.writeFileSync(
     path.join(env.dataDir, "fixture-links.json"),
     JSON.stringify({ links: [] }),
+  );
+  fs.writeFileSync(
+    path.join(env.dataDir, "team-canonical.json"),
+    JSON.stringify({
+      teams: [
+        {
+          canonical_id: "sm:83", name: "FC Barcelona", aliases: ["Barcelona"],
+          members: [{ team_id: "83" }, { team_id: "tm_37445" }],
+        },
+        {
+          canonical_id: "sm:594", name: "Real Sociedad", aliases: [],
+          members: [{ team_id: "594" }, { team_id: "tm_02555" }],
+        },
+      ],
+    }),
   );
 
   // --- Unit kebijakan murni -------------------------------------------------
@@ -190,6 +210,7 @@ async function main(): Promise<void> {
     legs: LegSpec[],
     nowOverride?: string,
     fixtureUid?: string,
+    fixtureNames?: { home: string; away: string },
   ): number[] => {
     seq++;
     const input: import("../lib/picks/publication").PublishFixtureInput = {
@@ -207,6 +228,7 @@ async function main(): Promise<void> {
         payload: {
           kind: "quant-package",
           version: 1,
+          ...(fixtureNames ? { fixture: fixtureNames } : {}),
           legs: legs.map((l) => ({
             market: l.market,
             selection: l.selection,
@@ -1334,6 +1356,122 @@ async function main(): Promise<void> {
   suite.eq("D18f: kandidat layak = 3", decD18f.eligible_count, 3);
   suite.check("D18f: leg mt_ tidak masuk hasil", !decD18f.legs.some((l) => l.pick_id === d18fBad));
   dsDb4.close();
+
+  // D19: audit P1 §02. Penjaga pasangan terurut bekerja dalam jendela
+  // keputusan WIB meski UTC berganti tanggal dan satu alias tak ber-UID.
+  const pairDb = new DatabaseSync(path.join(env.dataDir, "thestats_dataset.db"));
+  const upcoming = await import("../lib/db/upcoming-fixtures");
+  const putPair = pairDb.prepare(
+    `INSERT INTO canonical_fixtures
+       (fixture_uid, competition_id, home_cid, away_cid, stage_or_leg, kickoff_utc, created_at, updated_at)
+     VALUES (?, 'sm:564', 'sm:83', 'sm:594', ?, ?, ?, ?)`,
+  );
+  const seedPair = (uid: string, kickoff: string, stage: string | null = null) =>
+    putPair.run(uid, stage, kickoff, PUBLISH_NOW, PUBLISH_NOW);
+  const homeAway = { home: "FC Barcelona", away: "Real Sociedad" };
+  const pairPick = (id: string, kickoff: string, prob: number, uid?: string) =>
+    publishFixture(id, kickoff, "sm:564", [{ market: "dc", selection: "1x", prob }], undefined, uid, homeAway)[0];
+  const clearUid = db.prepare("UPDATE picks SET fixture_uid = NULL WHERE id = ?");
+  const addOtherPicks = (date: string) => [
+    publishFixture(`fx_${date}_other_a`, `${date}T15:00:00.000Z`, "liga_berfeed", L1(0.93))[0],
+    publishFixture(`fx_${date}_other_b`, `${date}T16:00:00.000Z`, "liga_berfeed", L1(0.88))[0],
+  ];
+  const pairIds = (date: string, datasetDb: typeof pairDb | null = pairDb) =>
+    fix4.selectFix4Candidates(db, date, undefined, undefined, { datasetDb }).map((p) => p.pick_id);
+
+  const auditDate = "2026-12-19";
+  const auditNow = "2026-12-19T07:00:00.000Z";
+  const barcaKickoff = "2026-12-19T20:00:00.000Z";
+  const aliasKickoff = "2026-12-20T00:00:00.000Z";
+  const barcaMatch = "fd_SP1_20261219_barcelona_real-sociedad";
+  const barca = publishFixture(
+    barcaMatch, barcaKickoff, "sm:564", [{ market: "dc", selection: "1x", prob: 0.891 }],
+    undefined, "uid-audit-barca", { home: "Barcelona", away: "Sociedad" },
+  )[0];
+  seedPair("uid-audit-barca", barcaKickoff);
+  upcoming.getUpcomingDb().prepare(
+    `INSERT INTO upcoming_fixtures (match_id, utc_date, home_team_id, away_team_id, fetched_utc)
+     VALUES (?, ?, 'tm_37445', 'tm_02555', ?)`,
+  ).run(barcaMatch, barcaKickoff, PUBLISH_NOW);
+  const barcaAlias = pairPick("sm_19732578", aliasKickoff, 0.891);
+  clearUid.run(barcaAlias);
+  const [otherA, otherB] = addOtherPicks(auditDate);
+  const alternative = publishFixture("fx_audit_alternative", "2026-12-19T18:00:00.000Z", "liga_berfeed", L1(0.8))[0];
+  const expectedAudit = [otherA, barca, otherB, alternative];
+  suite.eq("D19a: alias Barcelona lintas tengah malam diganti kandidat berikutnya", pairIds(auditDate), expectedAudit);
+  suite.eq("D19a: pasangan juga dikenali dari ID katalog dan nama paket", pairIds(auditDate, null), expectedAudit);
+  const auditDecision = fix4.generateFix4Ticket(db, auditDate, auditNow);
+  suite.eq("D19a: penerbit membaca bukti default dan memilih empat laga berbeda", auditDecision.legs.map((l) => l.pick_id), expectedAudit);
+  suite.check("D19a: peluang tiket memakai peluang laga alternatif",
+    Math.abs((auditDecision.expected_hit_prob ?? 0) - 0.93 * 0.891 * 0.88 * 0.8) < 1e-12);
+  pairDb.prepare("UPDATE canonical_fixtures SET state = 'finished' WHERE fixture_uid = 'uid-audit-barca'").run();
+  suite.eq("D19a: alias meragukan tidak menggantikan laga yang sudah selesai",
+    pairIds(auditDate), [otherA, otherB, alternative]);
+  const auditRetry = fix4.generateFix4Ticket(db, auditDate, auditNow, { datasetDb: pairDb });
+  suite.eq("D19a: tiket yang sudah tercatat tetap terbaca utuh",
+    auditRetry.legs.map((l) => l.pick_id), expectedAudit);
+
+  const legsDate = "2027-02-03";
+  const kickFirstLeg = `${legsDate}T13:00:00.000Z`;
+  const kickSecondLeg = `${legsDate}T19:00:00.000Z`;
+  const firstLeg = pairPick("fd_leg_1", kickFirstLeg, 0.9, "uid-first-leg");
+  const secondLeg = pairPick("fd_leg_2", kickSecondLeg, 0.89);
+  clearUid.run(secondLeg);
+  identityMod.linkAlias(pairDb, "uid-second-leg", "football-data", "fd_leg_2", "catalog_bridge", PUBLISH_NOW);
+  seedPair("uid-first-leg", kickFirstLeg, "Leg 1");
+  seedPair("uid-second-leg", kickSecondLeg, "Leg 2");
+  clearUid.run(pairPick("sm_ambiguous_leg", kickSecondLeg, 0.99));
+  const reversed = publishFixture(
+    "fx_reversed", `${legsDate}T16:00:00.000Z`, "sm:564", L1(0.85),
+    undefined, undefined, { home: homeAway.away, away: homeAway.home },
+  )[0];
+  const otherLeague = publishFixture(
+    "fx_other_league", `${legsDate}T18:00:00.000Z`, "liga_berfeed", L1(0.82),
+    undefined, undefined, homeAway,
+  )[0];
+  const expectedLegs = [firstLeg, secondLeg, reversed, otherLeague];
+  suite.eq("D19b: dua leg terbukti, kandang-tandang terbalik dan liga lain tetap layak", pairIds(legsDate), expectedLegs);
+  suite.eq("D19b: selektor default memakai bukti dataset yang sama",
+    fix4.selectFix4Candidates(db, legsDate).map((p) => p.pick_id), expectedLegs);
+  const legsDecision = fix4.generateFix4Ticket(db, legsDate, `${legsDate}T07:00:00.000Z`, { datasetDb: pairDb });
+  suite.eq("D19b: penerbit mengizinkan dua leg dengan bukti pemisah", legsDecision.legs.map((l) => l.pick_id), expectedLegs);
+
+  const shortDate = "2027-02-05";
+  const shortA = `${shortDate}T13:00:00.000Z`;
+  const shortB = `${shortDate}T18:00:00.000Z`;
+  pairPick("fd_unproven_1", shortA, 0.9, "uid-unproven-1");
+  pairPick("fd_unproven_2", shortB, 0.89, "uid-unproven-2");
+  seedPair("uid-unproven-1", shortA);
+  seedPair("uid-unproven-2", shortB);
+  addOtherPicks(shortDate);
+  suite.eq("D19c: UID dan jam berbeda tanpa bukti pemisah menyisakan tiga laga", pairIds(shortDate).length, 3);
+  const shortDecision = fix4.generateFix4Ticket(db, shortDate, `${shortDate}T07:00:00.000Z`, { datasetDb: pairDb });
+  suite.eq("D19c: kandidat kurang menghasilkan ABSTAIN", [shortDecision.status, shortDecision.eligible_count], ["ABSTAIN", 3]);
+  suite.eq("D19c: tidak ada tiket parsial", countDate("fix4_tickets", shortDate), 0);
+
+  const replayDate = "2027-02-07";
+  const replayA = `${replayDate}T13:00:00.000Z`;
+  const replayB = `${replayDate}T18:00:00.000Z`;
+  const replayFirst = pairPick("sm_70001", replayA, 0.9, "uid-replay-1");
+  const replaySecond = pairPick("sm_70002", replayB, 0.89, "uid-replay-2");
+  seedPair("uid-replay-1", replayA);
+  seedPair("uid-replay-2", replayB);
+  identityMod.linkAlias(pairDb, "uid-replay-1", "sportmonks", "sm_70001", "created", PUBLISH_NOW);
+  identityMod.linkAlias(pairDb, "uid-replay-2", "sportmonks", "sm_70002", "created", PUBLISH_NOW);
+  const [replayOtherA, replayOtherB] = addOtherPicks(replayDate);
+  const replayAlternative = publishFixture("fx_replay_alternative", `${replayDate}T17:00:00.000Z`, "liga_berfeed", L1(0.8))[0];
+  suite.eq("D19d: dua ID event provider menguatkan laga ulang tanpa label leg", pairIds(replayDate),
+    [replayOtherA, replayFirst, replaySecond, replayOtherB, replayAlternative]);
+  const replayDecision = fix4.generateFix4Ticket(
+    makeFlipDb(() => {
+      pairDb.prepare("DELETE FROM fixture_aliases WHERE source_match_id = 'sm_70002'").run();
+    }),
+    replayDate, `${replayDate}T07:00:00.000Z`, { datasetDb: pairDb },
+  );
+  suite.eq("D19d: bukti pemisah hilang saat tulis, percobaan dibatalkan dan memilih alternatif",
+    replayDecision.legs.map((l) => l.pick_id), [replayOtherA, replayFirst, replayOtherB, replayAlternative]);
+  suite.eq("D19d: hanya tiket hasil percobaan ulang yang tersimpan", countDate("fix4_tickets", replayDate), 1);
+  pairDb.close();
 
   settleFixtureEnv(env, suite.failedCount > 0);
   suite.finish();

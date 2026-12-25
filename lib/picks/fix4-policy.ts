@@ -38,9 +38,10 @@ export const FIX4_CUTOFF_HOUR_WIB = 14;
 /**
  * Maksimal pilihan per pertandingan. "Pertandingan" = fixture FISIK:
  * identitas kanonik hasil tautan fixture-links (dua record kembar
- * tertaut fd_/sm_ adalah satu fixture), fallback match_id di picks.db
- * bila fixture tidak tertaut. Pick termarking `duplicate_of` tidak
- * pernah layak (lihat fix4-tickets.ts).
+ * tertaut fd_/sm_ adalah satu fixture) atau UID persisten. Pasangan
+ * kanonik terurut di liga yang sama dalam jendela tiket perlu bukti
+ * pembeda sebelum dihitung sebagai dua fixture. Pick termarking
+ * `duplicate_of` tidak pernah layak (lihat fix4-tickets.ts).
  */
 export const FIX4_MAX_LEGS_PER_FIXTURE = 1;
 

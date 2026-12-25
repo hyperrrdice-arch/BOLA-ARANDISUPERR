@@ -22,8 +22,8 @@
 //    (data/fixture-links.json via SlateIdentity — mekanisme yang sama
 //    dengan pick-slate dan resolver), BUKAN match_id mentah: dua record
 //    kembar tertaut (fd_ vs sm_) adalah satu fixture, maksimal satu
-//    pick boleh masuk tiket. Fixture tanpa tautan memakai match_id-nya
-//    sendiri sebagai kunci (perilaku lama persis).
+//    pick boleh masuk tiket. FIX-4 juga memeriksa pasangan tim kanonik
+//    kandang/tandang dan liga dalam jendelanya, termasuk alias tak tertaut.
 //  - Ranking deterministik: published_prob desc, match_id asc, id asc.
 //  - expected_hit_prob tiket = Π published_prob (produk independensi —
 //    angka beku saat terbit; metrik pembuktian membandingkannya dengan
@@ -129,12 +129,14 @@ import { ensurePublicationSchema } from "./publication";
 import { statusFeedKompetisi } from "./feed-coverage";
 import { SETTLEMENT_WINDOW_MS } from "./cohort";
 import { SlateIdentity, parseSlateLinks } from "./slate-identity";
-import { dbPath } from "../db/paths";
 import {
+  getAliasesForUid,
   getFixtureByUid,
   getUidForMatchId,
   identityTablesExist,
+  type CanonicalFixtureRow,
 } from "../identity/fixture-resolver";
+import { fix4PairKey, loadFix4FallbackPairs, openFix4EvidenceDb } from "./fix4-fixture-pairs";
 import {
   FIX4_ABSTAIN_IF_BELOW_SIZE,
   FIX4_MIN_PUBLISHED_PROB,
@@ -218,6 +220,7 @@ export interface Fix4Candidate {
 interface Fix4CandidateRow {
   id: number;
   match_id: string;
+  package_id: number | null;
   fixture_uid: string | null;
   competition_canonical_id: string | null;
   kickoff_utc: string;
@@ -235,9 +238,11 @@ interface Fix4CandidateRow {
  */
 function loadFix4CandidateRows(db: DatabaseSync, dateWib: string): Fix4CandidateRow[] {
   const w = fix4WindowForDate(dateWib);
+  const hasPackageId = db.prepare("SELECT 1 FROM pragma_table_info('picks') WHERE name = 'package_id'").get();
+  const packageId = hasPackageId ? "package_id" : "NULL AS package_id";
   return db
     .prepare(
-      `SELECT id, match_id, fixture_uid, competition_canonical_id, kickoff_utc, market, selection, published_prob
+      `SELECT id, match_id, ${packageId}, fixture_uid, competition_canonical_id, kickoff_utc, market, selection, published_prob
        FROM picks
        WHERE published_prob IS NOT NULL
          AND duplicate_of IS NULL
@@ -256,19 +261,38 @@ function loadFix4CandidateRows(db: DatabaseSync, dateWib: string): Fix4Candidate
  * Potret bukti fixture untuk pool kandidat satu tanggal, dibaca
  * read-only dari store identitas di thestats_dataset.db plus
  * pick_voids di picks.db. null = tidak ada bukti yang bisa dipakai
- * (DB dataset tak ada / tabel identitas belum ada) → selektor memakai
- * fallback lama persis.
+ * (DB dataset tak ada / tabel identitas belum ada). Pasangan tim
+ * tetap dapat dikenali lewat katalog dan paket penerbit.
  */
 export interface Fix4FixtureEvidence {
   /** UID terverifikasi dari alias dataset, per match_id — untuk pick ber-UID kosong. */
   uidByMatchId: Map<string, string>;
   /** Keadaan fixture kanonik per UID (hanya UID yang barisnya ada). */
-  canonicalByUid: Map<
-    string,
-    { state: string; kickoff_utc: string | null; kickoff_precision: string }
-  >;
+  canonicalByUid: Map<string, Fix4CanonicalFixture>;
   /** UID yang terbukti dibatalkan provider (pick_voids reason='provider_cancelled' ber-fxid). */
   providerCancelledUids: ReadonlySet<string>;
+}
+
+type Fix4CanonicalFixture = Pick<CanonicalFixtureRow, "state" | "kickoff_utc" | "kickoff_precision"> &
+  Partial<Pick<CanonicalFixtureRow, "competition_id" | "home_cid" | "away_cid" | "stage_or_leg">> &
+  { sportmonksId?: string };
+
+/** UID terpisah dan jam yang berbeda perlu bukti pembeda tambahan. */
+function independentlyScheduled(
+  a: Fix4CanonicalFixture,
+  b: Fix4CanonicalFixture,
+): boolean {
+  if (a.kickoff_precision !== "exact" || b.kickoff_precision !== "exact") return false;
+  const kickoffA = Date.parse(a.kickoff_utc ?? "");
+  const kickoffB = Date.parse(b.kickoff_utc ?? "");
+  if (!Number.isFinite(kickoffA) || !Number.isFinite(kickoffB) || kickoffA === kickoffB) return false;
+
+  const stageA = a.stage_or_leg?.trim().toLowerCase();
+  const stageB = b.stage_or_leg?.trim().toLowerCase();
+  return Boolean(
+    (stageA && stageB && stageA !== stageB) ||
+    (a.sportmonksId && b.sportmonksId && a.sportmonksId !== b.sportmonksId),
+  );
 }
 
 /** State kanonik yang membuktikan laga TIDAK berjalan sesuai jadwal terbit. */
@@ -312,10 +336,16 @@ export function loadFix4FixtureEvidence(
   for (const uid of uids) {
     const fx = getFixtureByUid(datasetDb, uid);
     if (fx) {
+      // ID event Sportmonks berasal dari provider. ID fd_/fo_ dibentuk
+      // dari tim dan tanggal, sehingga bisa ikut berubah saat jadwal bergeser.
+      const sportmonksAliases = fx.home_cid && fx.away_cid && fx.kickoff_precision === "exact"
+        ? getAliasesForUid(datasetDb, uid).filter(
+          (alias) => alias.source === "sportmonks" && /^sm_\d+$/.test(alias.source_match_id),
+        )
+        : [];
       canonicalByUid.set(uid, {
-        state: fx.state,
-        kickoff_utc: fx.kickoff_utc,
-        kickoff_precision: fx.kickoff_precision,
+        ...fx,
+        sportmonksId: sportmonksAliases.length === 1 ? sportmonksAliases[0].source_match_id : undefined,
       });
     }
   }
@@ -336,17 +366,6 @@ export function loadFix4FixtureEvidence(
   return { uidByMatchId, canonicalByUid, providerCancelledUids };
 }
 
-/** Buka thestats_dataset.db read-only bila berkasnya ada (pola resolver). */
-function openDatasetEvidenceDb(): DatabaseSync | null {
-  try {
-    const p = dbPath("thestats_dataset.db");
-    if (!fs.existsSync(p)) return null;
-    return new DatabaseSync(p, { readOnly: true });
-  } catch {
-    return null;
-  }
-}
-
 /**
  * Kandidat layak Fix-4 untuk tanggal WIB tertentu, SUDAH terurut
  * deterministik dan terdedupe per laga FISIK (pilihan terbaik tiap
@@ -354,8 +373,9 @@ function openDatasetEvidenceDb(): DatabaseSync | null {
  * fixture_uid persisten yang tercatat di pick, dan kunci identitas
  * tautan fixture-links (fallback match_id untuk baris tak tertaut dan
  * ber-UID kosong). Pick termarking `duplicate_of` tersaring di kueri
- * dan tidak pernah muncul di hasil. Murni baca — tidak menulis apa pun
- * ke picks.db (identitas dibaca dari berkas tautan).
+ * dan tidak pernah muncul di hasil. Untuk alias tak tertaut, penjaga
+ * pasangan kanonik memakai liga dan urutan kandang/tandang dalam
+ * jendela tiket. Leg atau laga ulang butuh bukti pembeda di dataset.
  *
  * Parameter `nowUtc` (opsional, diisi jalur generator): cek ulang saat
  * penerbitan — kandidat yang sudah kickoff pada momen itu
@@ -363,12 +383,8 @@ function openDatasetEvidenceDb(): DatabaseSync | null {
  * pick_voids ditahan. Tanpa bukti status (tidak ada baris void), baris
  * warisan dipertahankan: fallback konservatif, bukan tebakan.
  *
- * Opsi `opts.datasetDb` / `opts.evidence` (revisi PR #12 — R2): bukti
- * jadwal/status dari thestats_dataset.db. `evidence` yang diberikan
- * dipakai apa adanya (null = tanpa bukti); bila hanya `datasetDb`
- * diberikan, bukti dimuat dari handle itu; bila keduanya absen,
- * perilaku lama persis. Dengan bukti: UID pick kosong diganti alias
- * dataset (ikut union dedupe), dan SELURUH laga fisik ditahan bila
+ * Bukti jadwal/status dari thestats_dataset.db: UID pick kosong diganti
+ * alias dataset (ikut union dedupe), dan SELURUH laga fisik ditahan bila
  * fixture kanoniknya berstatus live/finished/cancelled/postponed,
  * kickoff terverifikasinya (presisi 'exact') sudah lewat `nowUtc` atau
  * terkoreksi keluar jendela hari keputusan, atau UID-nya terbukti
@@ -406,24 +422,11 @@ function selectFix4CandidatesInternal(
   db: DatabaseSync,
   dateWib: string,
   identity: SlateIdentity,
-  nowUtc?: string,
-  opts?: {
-    datasetDb?: DatabaseSync | null;
-    evidence?: Fix4FixtureEvidence | null;
-  },
+  nowUtc: string | undefined,
+  evidence: Fix4FixtureEvidence | null,
 ): Fix4Selection {
-  ensureFix4Schema(db);
   const w = fix4WindowForDate(dateWib);
   const rows = loadFix4CandidateRows(db, dateWib);
-
-  // Bukti dataset (R2): potret eksplisit didahulukan; handle dataset
-  // dimuat on-demand; selain itu tanpa bukti (fallback lama).
-  const evidence: Fix4FixtureEvidence | null =
-    opts?.evidence !== undefined
-      ? opts.evidence
-      : opts?.datasetDb
-        ? loadFix4FixtureEvidence(db, dateWib, opts.datasetDb)
-        : null;
 
   const hasVoidsTable =
     (db
@@ -499,6 +502,34 @@ function selectFix4CandidatesInternal(
     const j = firstByLink.get(linkKey);
     if (j === undefined) firstByLink.set(linkKey, i);
     else union(i, j);
+  });
+
+  // Pasangan kanonik adalah penjaga tiket, tanpa membuat tautan/UID baru.
+  // Bukti untuk semua alias satu grup UID/tautan ikut mewakili grup itu.
+  const pairByPick = new Map<number, string>();
+  const pairUidsByRoot = new Map<number, Map<string, Set<string>>>();
+  const confirmedPairs = new Set<string>();
+  rows.forEach((r) => {
+    const uid = resolvedUid(r);
+    const fx = uid ? evidence?.canonicalByUid.get(uid) : undefined;
+    if (!fx || fx.competition_id !== r.competition_canonical_id) return;
+    const key = fix4PairKey(fx.competition_id, fx.home_cid ?? null, fx.away_cid ?? null);
+    if (key) pairByPick.set(r.id, key);
+  });
+  const fallbackPairs = loadFix4FallbackPairs(rows.filter((r) => !pairByPick.has(r.id)));
+  rows.forEach((r, i) => {
+    const key = pairByPick.get(r.id) ?? fallbackPairs.get(r.id);
+    if (!key) return;
+    const root = find(i);
+    const groupPairs = pairUidsByRoot.get(root) ?? new Map<string, Set<string>>();
+    const uids = groupPairs.get(key) ?? new Set<string>();
+    const uid = resolvedUid(r);
+    if (uid && pairByPick.has(r.id)) {
+      uids.add(uid);
+      confirmedPairs.add(key);
+    }
+    groupPairs.set(key, uids);
+    pairUidsByRoot.set(root, groupPairs);
   });
 
   // Batas kickoff kanonik per GRUP laga fisik (D17): kickoff kanonik
@@ -621,6 +652,7 @@ function selectFix4CandidatesInternal(
   }
 
   const seenFixture = new Set<number>();
+  const seenByPair = new Map<string, Set<string>[]>();
   const out: Fix4Candidate[] = [];
   const boundMsByPickId = new Map<number, number>();
   rows.forEach((r, i) => {
@@ -636,6 +668,27 @@ function selectFix4CandidatesInternal(
       if (voided !== null && voided.has(r.id)) return;
     }
     if (seenFixture.has(fixtureRoot)) return;
+    const groupPairs = pairUidsByRoot.get(fixtureRoot);
+    if (groupPairs) {
+      for (const [key, uids] of groupPairs) {
+        // Bila ada laga kanonik dalam pool, alias tanpa bukti pembeda
+        // tidak dapat menggantikannya, termasuk saat laga itu ditahan.
+        if (uids.size === 0 && confirmedPairs.has(key)) return;
+        for (const otherUids of seenByPair.get(key) ?? []) {
+          const [uid] = uids;
+          const [otherUid] = otherUids;
+          const fx = uid ? evidence?.canonicalByUid.get(uid) : undefined;
+          const other = otherUid ? evidence?.canonicalByUid.get(otherUid) : undefined;
+          if (uids.size !== 1 || otherUids.size !== 1 || uid === otherUid ||
+            !fx || !other || !independentlyScheduled(fx, other)) return;
+        }
+      }
+      for (const [key, uids] of groupPairs) {
+        const seen = seenByPair.get(key) ?? [];
+        seen.push(uids);
+        seenByPair.set(key, seen);
+      }
+    }
     seenFixture.add(fixtureRoot);
     boundMsByPickId.set(r.id, boundMsOf(r, i));
     out.push({
@@ -661,7 +714,18 @@ export function selectFix4Candidates(
     evidence?: Fix4FixtureEvidence | null;
   },
 ): Fix4Candidate[] {
-  return selectFix4CandidatesInternal(db, dateWib, identity, nowUtc, opts).candidates;
+  ensureFix4Schema(db);
+  if (opts?.evidence !== undefined) {
+    return selectFix4CandidatesInternal(db, dateWib, identity, nowUtc, opts.evidence).candidates;
+  }
+  const ownDataset = opts?.datasetDb === undefined;
+  const datasetDb = ownDataset ? openFix4EvidenceDb("thestats_dataset.db") : opts?.datasetDb;
+  try {
+    const evidence = datasetDb ? loadFix4FixtureEvidence(db, dateWib, datasetDb) : null;
+    return selectFix4CandidatesInternal(db, dateWib, identity, nowUtc, evidence).candidates;
+  } finally {
+    if (ownDataset) datasetDb?.close();
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -885,7 +949,7 @@ export function generateFix4Ticket(
   if (opts.datasetDb !== undefined) {
     datasetDb = opts.datasetDb;
   } else {
-    datasetDb = openDatasetEvidenceDb();
+    datasetDb = openFix4EvidenceDb("thestats_dataset.db");
     ownDataset = datasetDb !== null;
   }
 
@@ -899,7 +963,6 @@ export function generateFix4Ticket(
     // (dan percobaan terakhir sudah ter-rollback).
     for (let attempt = 1; attempt <= FIX4_WRITE_ATTEMPTS; attempt++) {
       db.exec("BEGIN IMMEDIATE");
-      let crossedAtWrite = false;
       try {
         // Cek ulang di dalam transaksi (penulis bersamaan tidak menggandakan).
         const raced = readDecision(db, dateWib);
@@ -922,7 +985,7 @@ export function generateFix4Ticket(
           dateWib,
           loadFix4Identity(),
           publishNow,
-          { evidence },
+          evidence,
         );
         const candidates = selection.candidates;
         if (FIX4_ABSTAIN_IF_BELOW_SIZE && candidates.length < FIX4_TICKET_SIZE) {
@@ -990,13 +1053,20 @@ export function generateFix4Ticket(
         // dalam transaksi. Batas yang dibandingkan adalah batas
         // kickoff penerbitan internal leg (ledger/kanonik paling
         // awal), inklusif: now >= batas → percobaan gugur seluruhnya.
-        const finalNowMs = Date.parse(clock());
-        crossedAtWrite = legs.some(
-          (l) =>
-            (selection.boundMsByPickId.get(l.pick_id) ?? Date.parse(l.kickoff_utc)) <=
-            finalNowMs,
+        // Store bukti terpisah dari transaksi picks.db. Periksa ulang
+        // pasangan dan kelayakan bila bukti berubah saat baris disiapkan.
+        const finalEvidence = datasetDb ? loadFix4FixtureEvidence(db, dateWib, datasetDb) : null;
+        const finalSelection = selectFix4CandidatesInternal(
+          db, dateWib, loadFix4Identity(), publishNow, finalEvidence,
         );
-        if (!crossedAtWrite) {
+        const finalNowMs = Date.parse(clock());
+        const stillEligible = legs.every((l) => {
+          const initialBound = selection.boundMsByPickId.get(l.pick_id);
+          const finalBound = finalSelection.boundMsByPickId.get(l.pick_id);
+          return initialBound !== undefined && finalBound !== undefined &&
+            Math.min(initialBound, finalBound) > finalNowMs;
+        });
+        if (stillEligible) {
           db.exec("COMMIT");
           return {
             date_wib: dateWib,
@@ -1019,11 +1089,10 @@ export function generateFix4Ticket(
         }
         throw e;
       }
-      // crossedAtWrite: percobaan sudah di-rollback di atas; ulangi
-      // dengan jam baru pada percobaan berikutnya.
+      // Percobaan sudah di-rollback. Ulangi dengan jam dan bukti terbaru.
     }
     throw new Error(
-      `fix4: keputusan ${dateWib} gagal dibekukan — kickoff kandidat terlewati ` +
+      `fix4: keputusan ${dateWib} gagal dibekukan — kickoff terlewati atau kelayakan berubah ` +
         `pada setiap percobaan tulis (${FIX4_WRITE_ATTEMPTS}x); semua transaksi ` +
         `percobaan sudah di-rollback, tidak ada baris yang ditulis.`,
     );
