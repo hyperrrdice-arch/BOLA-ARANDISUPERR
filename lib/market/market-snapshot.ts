@@ -22,8 +22,6 @@
 //  - Sumber selalu berlabel: "api-football" (primer, Item 20) atau
 //    "1xbet" (fallback sekunder) — tidak dicampur.
 // ============================================================================
-import fs from "node:fs";
-import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { dbPath } from "../db/paths";
 import { stripVigShin, stripVigTwoWay } from "../quant/vig-stripping";
@@ -290,10 +288,14 @@ export function selectMarketQuote(
   if (q.source) rows = rows.filter((r) => r.source === q.source);
   if (rows.length === 0) return { quote: null, reason: "no_snapshot", age_ms: null };
 
-  const eligible = rows.filter((r) => Date.parse(r.first_observed) <= decisionMs);
+  const eligible = rows.filter((r) =>
+    Date.parse(r.first_observed) <= decisionMs && Date.parse(r.captured_at) <= decisionMs,
+  );
   if (eligible.length === 0) return { quote: null, reason: "future_quote", age_ms: null };
 
-  const preKickoff = eligible.filter((r) => Date.parse(r.first_observed) < kickoffMs);
+  const preKickoff = eligible.filter((r) =>
+    decisionMs < kickoffMs && Date.parse(r.first_observed) < kickoffMs && Date.parse(r.captured_at) < kickoffMs,
+  );
   if (preKickoff.length === 0) return { quote: null, reason: "in_play_quote", age_ms: null };
 
   const fresh = preKickoff.filter(

@@ -293,6 +293,15 @@ async function main(): Promise<void> {
       .get() as unknown as { primary_home: number; fdorg_home: number; resolution: string } | undefined;
     suite.check("apply(d): revisi konflik tercatat primary_kept", revRow?.resolution === "primary_kept" && revRow?.primary_home === 1 && revRow?.fdorg_home === 2);
 
+    const replay = applyFdorgResults(
+      ds,
+      [result({ api_match_id: 9002, kickoff_utc: "2026-11-15T16:00:00.000Z", home_goals: 2, away_goals: 1 })],
+      "2026-11-26T03:00:00.000Z",
+    );
+    suite.eq("apply(d): polling ulang konflik identik tidak menulis revisi kedua", replay.conflict_revisions_written, 0);
+    const recorded = ds.prepare("SELECT COUNT(*) AS n, MIN(observed_utc) AS first FROM fdorg_result_revisions WHERE anchor_match_id = 'sm_19730001'").get();
+    suite.eq("apply(d): observasi konflik pertama tetap", [recorded?.n, recorded?.first], [1, NOW2]);
+
     // (e) Jangkar belum finished → diisi lewat D2.
     const e = applyFdorgResults(
       ds,

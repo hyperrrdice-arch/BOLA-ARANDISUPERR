@@ -45,6 +45,9 @@ jobs:
       - name: Data tests (rantai impor → alias → resolver, jalur hijau)
         run: npm run test:data
 
+      - name: VPS portability (snapshot, handoff, recovery journal)
+        run: npm run test:portable
+
       - name: Web adapter tests
         run: npm run test:web
 

@@ -1,0 +1,10 @@
+[Unit]
+Description=Run App Bola backup every 10 minutes (staging)
+
+[Timer]
+OnCalendar=*:0/10
+Persistent=true
+Unit=bola-backup.service
+
+[Install]
+WantedBy=timers.target

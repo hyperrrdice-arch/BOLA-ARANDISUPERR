@@ -408,6 +408,13 @@ async function main(): Promise<void> {
   suite.eq("selector: first_observed >= kickoff → in_play_quote",
     sel("fx_inplay", shift(KICKOFF, 1 * H)).reason, "in_play_quote");
 
+  appendMarketSnapshot(db, { ...base, fixture_id: "fx_revision_late", captured_at: shift(DECISION, -2 * H) });
+  const lateRevision = appendMarketSnapshot(db, { ...base, fixture_id: "fx_revision_late", captured_at: shift(DECISION, H) });
+  suite.check("selector: revisi identik yang direkam setelah keputusan tidak ikut dipilih",
+    lateRevision.revision === 2 && sel("fx_revision_late", DECISION).quote?.revision === 1);
+  suite.eq("selector: harga sebelum kickoff tidak bisa dipakai untuk keputusan sesudah kickoff",
+    sel("fx_revision_late", shift(KICKOFF, H)).reason, "in_play_quote");
+
   appendMarketSnapshot(db, { ...base, fixture_id: "fx_stale", captured_at: shift(DECISION, -13 * H), first_observed: shift(DECISION, -13 * H) });
   suite.eq("selector: usia 13 jam → stale_quote", sel("fx_stale", DECISION).reason, "stale_quote");
 

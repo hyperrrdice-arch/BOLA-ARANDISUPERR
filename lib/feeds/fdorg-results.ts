@@ -158,13 +158,24 @@ export const FDORG_NETWORK_BACKOFF_MS = [2_000, 4_000];
  *    ulang habis, error dilempar agar pemanggil mencatat kompetisi itu
  *    gagal dan melanjutkan kompetisi berikutnya.
  */
+export interface FdorgDateRange {
+  dateFrom: string;
+  dateTo: string;
+}
+
 export async function fetchFdorgFinishedMatches(
   fetchFn: FdorgFetchLike,
   token: string,
   competitionCode: string,
   limiter: FdorgRateLimiter,
+  range?: FdorgDateRange,
 ): Promise<FdorgMatchesPayload> {
-  const url = `${FDORG_BASE_URL}/competitions/${encodeURIComponent(competitionCode)}/matches?status=FINISHED`;
+  const params = new URLSearchParams({ status: "FINISHED" });
+  if (range) {
+    params.set("dateFrom", range.dateFrom);
+    params.set("dateTo", range.dateTo);
+  }
+  const url = `${FDORG_BASE_URL}/competitions/${encodeURIComponent(competitionCode)}/matches?${params}`;
   let rateLimitRetries = 0;
   let networkRetries = 0;
   for (;;) {
@@ -193,7 +204,9 @@ export async function fetchFdorgFinishedMatches(
       continue;
     }
     if (!res.ok) throw new Error(`fdorg: HTTP ${res.status} untuk ${competitionCode}`);
-    return (await res.json()) as FdorgMatchesPayload;
+    const payload = (await res.json()) as FdorgMatchesPayload;
+    if (!Array.isArray(payload?.matches)) throw new Error(`fdorg: respons ${competitionCode} tidak memuat matches`);
+    return payload;
   }
 }
 
@@ -419,6 +432,7 @@ export interface FdorgApplySummary {
   duplicates: number;
   corrected: number;
   conflicts_primary_kept: number;
+  conflict_revisions_written: number;
   identity_ambiguous: number;
   unmapped_competition: number;
   unmapped_team: number;
@@ -468,6 +482,7 @@ export function applyFdorgResults(
   ds: DatabaseSync,
   results: FdorgFinishedResult[],
   nowUtc: string,
+  recordSuccess = true,
 ): FdorgApplySummary {
   ensureIdentitySchema(ds);
   ensureIngestSchema(ds);
@@ -478,6 +493,7 @@ export function applyFdorgResults(
     duplicates: 0,
     corrected: 0,
     conflicts_primary_kept: 0,
+    conflict_revisions_written: 0,
     identity_ambiguous: 0,
     unmapped_competition: 0,
     unmapped_team: 0,
@@ -498,7 +514,12 @@ export function applyFdorgResults(
   const insRevision = ds.prepare(
     `INSERT INTO fdorg_result_revisions
        (anchor_match_id, fo_match_id, primary_home, primary_away, fdorg_home, fdorg_away, resolution, observed_utc)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+     SELECT ?, ?, ?, ?, ?, ?, ?, ?
+     WHERE NOT EXISTS (
+       SELECT 1 FROM fdorg_result_revisions
+       WHERE id = (SELECT MAX(id) FROM fdorg_result_revisions WHERE anchor_match_id = ? AND fo_match_id = ?)
+         AND primary_home IS ? AND primary_away IS ? AND fdorg_home = ? AND fdorg_away = ? AND resolution = ?
+     )`,
   );
 
   for (const r of results) {
@@ -585,11 +606,13 @@ export function applyFdorgResults(
       anchor.away_score != null &&
       (anchor.home_score !== r.home_goals || anchor.away_score !== r.away_goals)
     ) {
-      insRevision.run(
+      const revision = insRevision.run(
         anchor.match_id, foId, anchor.home_score, anchor.away_score,
         r.home_goals, r.away_goals, "primary_kept", nowUtc,
+        anchor.match_id, foId, anchor.home_score, anchor.away_score, r.home_goals, r.away_goals, "primary_kept",
       );
       sum.conflicts_primary_kept++;
+      sum.conflict_revisions_written += Number(revision.changes);
       continue;
     }
 
@@ -641,7 +664,7 @@ export function applyFdorgResults(
     else if (action === "corrected") sum.corrected++;
   }
 
-  recordSuccessfulIngest(
+  if (recordSuccess) recordSuccessfulIngest(
     ds,
     FDORG_SOURCE,
     nowUtc,
@@ -660,6 +683,8 @@ export interface FdorgImportRunResult {
   totals: FdorgApplySummary;
   skipped_basis: number;
   skipped_status: number;
+  successful_codes: string[];
+  first_write_utc: string | null;
   /** Kompetisi yang gagal total (fetch/apply melempar) — larian TIDAK mati karenanya. */
   failures: { code: string; error: string }[];
 }
@@ -679,21 +704,38 @@ export async function runFdorgCompetitions(
   nowUtc: () => string,
   log: (line: string) => void = () => {},
   limiter: FdorgRateLimiter = new FdorgRateLimiter(),
+  range?: FdorgDateRange,
 ): Promise<FdorgImportRunResult> {
   const totals: FdorgApplySummary = {
-    applied: 0, duplicates: 0, corrected: 0, conflicts_primary_kept: 0,
+    applied: 0, duplicates: 0, corrected: 0, conflicts_primary_kept: 0, conflict_revisions_written: 0,
     identity_ambiguous: 0, unmapped_competition: 0, unmapped_team: 0, rows_written: 0,
   };
   let skippedBasis = 0;
   let skippedStatus = 0;
   const failures: { code: string; error: string }[] = [];
+  const successfulCodes: string[] = [];
+  let firstWriteUtc: string | null = null;
   for (const code of codes) {
     try {
-      const payload = await fetchFdorgFinishedMatches(fetchFn, token, code, limiter);
+      const payload = await fetchFdorgFinishedMatches(fetchFn, token, code, limiter, range);
       const parsed = parseFdorgFinishedMatches(payload, code);
+      const observedUtc = nowUtc();
+      ds.exec("SAVEPOINT fdorg_competition");
+      let s: FdorgApplySummary;
+      try {
+        s = applyFdorgResults(ds, parsed.results, observedUtc, false);
+        ds.exec("RELEASE fdorg_competition");
+      } catch (error) {
+        ds.exec("ROLLBACK TO fdorg_competition");
+        ds.exec("RELEASE fdorg_competition");
+        throw error;
+      }
       skippedBasis += parsed.skipped_basis;
       skippedStatus += parsed.skipped_status;
-      const s = applyFdorgResults(ds, parsed.results, nowUtc());
+      successfulCodes.push(code);
+      if (s.applied + s.corrected + s.rows_written + s.conflict_revisions_written > 0) {
+        firstWriteUtc ??= observedUtc;
+      }
       for (const k of Object.keys(totals) as (keyof FdorgApplySummary)[]) {
         totals[k] += s[k];
       }
@@ -708,5 +750,11 @@ export async function runFdorgCompetitions(
       log(`[fdorg-results] ${code}: GAGAL — ${msg} — kompetisi dilewati, larian berlanjut.`);
     }
   }
-  return { totals, skipped_basis: skippedBasis, skipped_status: skippedStatus, failures };
+  if (codes.length > 0 && failures.length === 0) {
+    recordSuccessfulIngest(ds, FDORG_SOURCE, nowUtc(), `competitions=${successfulCodes.join(",")}`);
+  }
+  return {
+    totals, skipped_basis: skippedBasis, skipped_status: skippedStatus, failures,
+    successful_codes: successfulCodes, first_write_utc: firstWriteUtc,
+  };
 }
