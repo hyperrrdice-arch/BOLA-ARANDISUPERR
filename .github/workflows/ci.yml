@@ -116,3 +116,6 @@ jobs:
           NINE_ROUTER_MODEL: ag/gemini-3.8-flash
           STATS_API_KEY: dummy-build-only
           RAPIDAPI_1XBET_KEY: dummy-build-only
+
+      - name: GOAL API (offline)
+        run: python3 -B -m unittest discover -s ops/goal -p 'test_*.py'
