@@ -401,6 +401,32 @@ export function getSiblingIds(db: Db, matchId: string): string[] {
   return ids.includes(matchId) ? ids : [matchId, ...ids];
 }
 
+/** Cek antrean aktif untuk kandidat skor dan seluruh alias kanoniknya. */
+export function prepareOpenIdentityConflictCheck(db: Db): (matchIds: string[]) => boolean {
+  const hasQueue = db.prepare(
+    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'fixture_identity_queue'",
+  ).get();
+  if (!hasQueue) return () => false;
+
+  const siblingIds = identityTablesExist(db) ? `
+    UNION
+    SELECT sibling.source_match_id
+    FROM candidate_ids AS candidate
+    JOIN fixture_aliases AS alias ON alias.source_match_id = candidate.id
+    JOIN fixture_aliases AS sibling ON sibling.fixture_uid = alias.fixture_uid
+  ` : "";
+  const lookup = db.prepare(`
+    WITH candidate_ids(id) AS (SELECT value FROM json_each(?))
+    SELECT 1 FROM fixture_identity_queue
+    WHERE reason = ? AND resolved_at IS NULL AND source_match_id IN (
+      SELECT id FROM candidate_ids
+      ${siblingIds}
+    )
+    LIMIT 1
+  `);
+  return (matchIds) => lookup.get(JSON.stringify(matchIds), AMBIGUOUS) !== undefined;
+}
+
 /** Tautkan satu alias ke UID (idempoten; last_seen diperbarui). */
 export function linkAlias(
   db: Db,

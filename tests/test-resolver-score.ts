@@ -15,6 +15,8 @@
  *   (3) Koreksi skor regulasi resmi sesudahnya → outcome pick dinilai
  *       ulang, tiket resmi yang memuatnya berubah vonis, dan riwayat
  *       revisi dipertahankan utuh.
+ *   (4) Konflik identitas terbuka menahan penilaian baru dan koreksi
+ *       sampai rekonsiliasi, meski skor sudah tersedia.
  *
  * Pakai: npm run test:data (suite ini dirangkai paling akhir).
  */
@@ -53,6 +55,7 @@ async function main(): Promise<void> {
   const suite = new Suite("resolver-score 3B");
   const env = createFixtureEnv("res");
   process.chdir(env.root);
+  process.env.DB_DIR = env.dataDir;
   const { ledger } = await buildCoreSchemas();
   const pub = await import("../lib/picks/publication");
   const tickets = await import("../lib/picks/tickets");
@@ -317,6 +320,80 @@ async function main(): Promise<void> {
     outcomeOf("mt_r3a"),
     { hg: 1, ag: 1, hit: 1 },
   );
+
+  console.log("\n— Audit §03: konflik identitas menahan penilaian dan koreksi —");
+  const conflictKickoff = "2026-11-24T20:00:00.000Z";
+  const conflictAt = "2026-11-25T08:00:00.000Z";
+  const uidE = resolve("sm_r3e", "tm_eps", "tm_zeta", conflictKickoff);
+  linkAlias(ds, uidE, "thestats", "mt_r3e", "test_twin", "2026-11-24T08:00:00.000Z");
+  insMatch.run("sm_r3e", "CUP", conflictKickoff, "FT", "tm_eps", "tm_zeta", 3, 1);
+  insMatch.run("mt_r3e", "CUP", conflictKickoff, "FT", "tm_eps", "tm_zeta", 2, 1);
+  const conflict = resolveFixtureIdentity(ds, {
+    source: "sportmonks",
+    sourceMatchId: "sm_r3e",
+    competitionId: "CUP",
+    homeCid: "tm_zeta",
+    awayCid: "tm_eps",
+    kickoffUtc: conflictKickoff,
+    kickoffPrecision: "exact",
+  }, conflictAt);
+  suite.eq("§03 sisi alias tertukar masuk antrean", conflict.kind, "ambiguous");
+  const recordDraw = (matchId: string) => ledger.recordPick({
+    match_id: matchId,
+    competition_canonical_id: "CUP",
+    kickoff_utc: conflictKickoff,
+    market: "1x2",
+    selection: "x",
+    model_prob: 0.3,
+    source: "live-run",
+    created_utc: "2026-11-24T10:00:00.000Z",
+  });
+  const newPickId = recordDraw("mt_r3e");
+  const oldPickId = recordDraw("sm_r3e");
+  ledger.recordOutcome(oldPickId, 0, 1, "2026-11-24T23:00:00.000Z");
+  const outcomes = ledger.getPicksDb().prepare(
+    `SELECT pick_id, resolved_utc, home_goals, away_goals, hit
+     FROM pick_outcomes WHERE pick_id IN (?, ?) ORDER BY pick_id`,
+  );
+  const before = outcomes.all(newPickId, oldPickId);
+  const assertBlocked = (label: string) => {
+    const run = runScript(env, "scripts/resolve-pick-outcomes.ts");
+    const n = resolverNumbers(run.stdout);
+    suite.eq(`§03 ${label}: exit 0, nol hasil baru, koreksi atau void`,
+      [run.code, n.resolved, n.corrected, n.voided], [0, 0, 0, 0]);
+    suite.eq(`§03 ${label}: hanya outcome lama, termasuk resolved_utc`,
+      outcomes.all(newPickId, oldPickId), before);
+  };
+  assertBlocked("konflik terbuka dengan skor mentah");
+
+  const reconciledAt = "2026-11-25T10:00:00.000Z";
+  applyResultObservation(ds, {
+    fixtureUid: uidE,
+    anchorMatchId: "sm_r3e",
+    statusRaw: "FT",
+    homeScore: 1,
+    awayScore: 1,
+    source: "test",
+    observedAt: reconciledAt,
+  });
+  assertBlocked("konflik terbuka dengan revisi kanonik");
+  ds.prepare("UPDATE fixture_identity_queue SET resolved_at = ? WHERE source_match_id = ?")
+    .run(reconciledAt, "sm_r3e");
+
+  const reconciled = runScript(env, "scripts/resolve-pick-outcomes.ts");
+  const n3 = resolverNumbers(reconciled.stdout);
+  suite.eq("§03 setelah rekonsiliasi, tepat satu hasil baru dan satu koreksi",
+    [reconciled.code, n3.resolved, n3.corrected], [0, 1, 1]);
+  const after = outcomes.all(newPickId, oldPickId);
+  suite.eq("§03 kedua pick memakai skor kanonik 1–1",
+    after.map(({ pick_id, home_goals, away_goals, hit }) => [pick_id, home_goals, away_goals, hit]),
+    [[newPickId, 1, 1, 1], [oldPickId, 1, 1, 1]]);
+  const repeat = runScript(env, "scripts/resolve-pick-outcomes.ts");
+  const n4 = resolverNumbers(repeat.stdout);
+  suite.eq("§03 eksekusi kedua tanpa hasil baru atau koreksi",
+    [repeat.code, n4.resolved, n4.corrected], [0, 0, 0]);
+  suite.eq("§03 eksekusi kedua mempertahankan kedua outcome",
+    outcomes.all(newPickId, oldPickId), after);
 
   ds.close();
   settleFixtureEnv(env, suite.failedCount > 0);
