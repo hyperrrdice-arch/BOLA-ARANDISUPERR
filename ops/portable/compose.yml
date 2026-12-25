@@ -1,0 +1,50 @@
+# Satu proyek per instalasi. Hanya deploy.sh activate boleh membuka penulis.
+x-app: &app
+  image: "${BOLA_IMAGE:?}"
+  pull_policy: never
+  user: "${BOLA_UID:?}:${BOLA_GID:?}"
+  restart: "no"
+  init: true
+  env_file:
+    - path: "${BOLA_HOME:?}/.env.local"
+      format: raw
+  environment:
+    HOME: /tmp
+    DB_DIR: /app/storage
+    BOLA_STATE_DIR: /app/state
+    TZ: Asia/Jakarta
+    PORT: "3101"
+    HOSTNAME: 0.0.0.0
+  volumes:
+    - "${BOLA_HOME:?}/live/storage:/app/storage"
+    - "${BOLA_HOME:?}/live/data:/app/data"
+    - "${BOLA_HOME:?}/live/tasks:/app/tasks"
+    - "${BOLA_HOME:?}/live/state:/app/state"
+  cpus: 1.5
+  mem_limit: 3g
+services:
+  web:
+    <<: *app
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3101/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+  scheduler:
+    <<: *app
+    command: ["/usr/local/bin/supercronic", "/app/ops/portable/jobs.cron"]
+  caddy:
+    image: caddy:2-alpine
+    restart: "no"
+    environment:
+      APP_DOMAIN: "${APP_DOMAIN:-localhost}"
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - "../../Caddyfile:/etc/caddy/Caddyfile:ro"
+      - caddy_data:/data
+      - caddy_config:/config
+volumes:
+  caddy_data:
+  caddy_config:

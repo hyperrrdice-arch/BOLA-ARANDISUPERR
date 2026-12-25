@@ -37,7 +37,6 @@
  *   (--date = tanggal API dalam UTC; default hari ini UTC)
  */
 import { DatabaseSync } from "node:sqlite";
-import path from "node:path";
 import {
   ApiFootballRateLimiter,
   APIFOOTBALL_FREE_PLAN_MAX_PAGE,
@@ -56,6 +55,7 @@ import {
 } from "../lib/market/market-snapshot";
 import { normalizeTeamName } from "../lib/quant/team-normalizer";
 import { dbPath } from "../lib/db/paths";
+import { printJobResult } from "../lib/ops/job-result";
 
 const args = process.argv.slice(2);
 const argVal = (k: string): string | null => {
@@ -64,12 +64,13 @@ const argVal = (k: string): string | null => {
 };
 
 async function main(): Promise<void> {
-  const apiKey = process.env.APIFOOTBALL_API_KEY;
+  const apiKey = process.env.APIFOOTBALL_API_KEY?.trim();
   if (!apiKey) {
     console.log(
       "WAITING_OWNER_TOKEN: APIFOOTBALL_API_KEY belum di-set — capture odds API-Football dilewati. " +
         "Set env itu (free plan API-Sports) untuk mengaktifkan sumber odds primer; MarketSnapshot tetap kosong dan selector pasar abstain secara jujur.",
     );
+    printJobResult({ job: "odds", status: "waiting_configuration", reason: "APIFOOTBALL_API_KEY absen", changes: 0 });
     return;
   }
 
@@ -77,7 +78,6 @@ async function main(): Promise<void> {
   const date = argVal("date") ?? nowIso.slice(0, 10);
   const win = captureWindowForInstant(nowIso);
   const windowLabel = argVal("window") ?? (win ? win.window : "manual");
-  const capturedAt = nowIso;
 
   // Jembatan: (tanggal UTC | nama kandang ternormalisasi | nama tandang
   // ternormalisasi) → match_id katalog.
@@ -103,8 +103,8 @@ async function main(): Promise<void> {
     maxPerMinute: APIFOOTBALL_MAX_REQ_PER_MINUTE,
     maxPerDay: APIFOOTBALL_MAX_REQ_PER_DAY,
   });
-  const fetchFn = globalThis.fetch as unknown as FetchLike;
-  const db = openMarketSnapshotDb();
+  const fetchFn: FetchLike = (url, init) =>
+    globalThis.fetch(url, { ...init, signal: AbortSignal.timeout(30_000) });
 
   // Jembatan /fixtures dulu: peta fixture.id → nama tim untuk tanggal
   // yang sama. /fixtures diambil SATU request tanpa parameter page
@@ -116,33 +116,43 @@ async function main(): Promise<void> {
   // fetchApiFootballOddsForDate; halaman selebihnya TIDAK diambil dan
   // dilaporkan eksplisit di bawah sebagai skipped-due-to-plan-cap.
   const dateFetch = await fetchApiFootballOddsForDate(fetchFn, apiKey, date, limiter);
+  const capturedAt = new Date().toISOString();
+  const db = openMarketSnapshotDb();
   let stored = 0;
+  let firstObserved: string | null = null;
   let unmapped = 0;
   let quotes = 0;
   let unbridged = 0;
-  for (const res of dateFetch.pages) {
-    const joined = joinApiFootballOddsWithFixtures(res.payload, fixturesFetch.teamsByFixtureId);
-    unbridged += joined.unbridgedEntries;
-    const parsed = parseApiFootballOdds(joined.payload);
-    quotes += parsed.length;
-    for (const q of parsed) {
-      const key = `${q.kickoff_utc.slice(0, 10)}|${normalizeTeamName(q.home_name)}|${normalizeTeamName(q.away_name)}`;
-      const matchId = bridge.get(key);
-      if (!matchId) {
-        unmapped++;
-        continue;
+  try {
+    db.exec("BEGIN IMMEDIATE");
+    for (const res of dateFetch.pages) {
+      const joined = joinApiFootballOddsWithFixtures(res.payload, fixturesFetch.teamsByFixtureId);
+      unbridged += joined.unbridgedEntries;
+      const parsed = parseApiFootballOdds(joined.payload);
+      quotes += parsed.length;
+      for (const q of parsed) {
+        const key = `${q.kickoff_utc.slice(0, 10)}|${normalizeTeamName(q.home_name)}|${normalizeTeamName(q.away_name)}`;
+        const matchId = bridge.get(key);
+        if (!matchId) {
+          unmapped++;
+          continue;
+        }
+        const snapshot = appendMarketSnapshot(db, {
+          fixture_id: matchId,
+          source: "api-football",
+          bookmaker: q.bookmaker,
+          market: q.market,
+          line: q.line,
+          odds_raw: q.odds,
+          captured_at: capturedAt,
+        });
+        if (firstObserved === null || snapshot.first_observed < firstObserved) firstObserved = snapshot.first_observed;
+        stored++;
       }
-      appendMarketSnapshot(db, {
-        fixture_id: matchId,
-        source: "api-football",
-        bookmaker: q.bookmaker,
-        market: q.market,
-        line: q.line,
-        odds_raw: q.odds,
-        captured_at: capturedAt,
-      });
-      stored++;
     }
+    db.exec("COMMIT");
+  } finally {
+    db.close();
   }
 
   console.log(
@@ -167,7 +177,15 @@ async function main(): Promise<void> {
         `cakupan tangkapan tanggal ini PARSIAL, bukan tangkapan penuh.`,
     );
   }
-  db.close();
+  const partial = fixturesFetch.truncated || dateFetch.truncated || unbridged > 0 || unmapped > 0;
+  printJobResult({
+    job: "odds", status: partial ? "partial" : stored > 0 ? "success" : "no_changes", changes: stored,
+    reason: partial ? "Cakupan API atau peta fixture tidak lengkap" : "Jendela odds diperiksa",
+    evidence: {
+      captured_utc: capturedAt, first_observed_utc: firstObserved, quotes, unmapped, unbridged,
+      fixtures_pages_skipped: fixturesFetch.skippedPages, odds_pages_skipped: dateFetch.skippedPages,
+    },
+  });
 }
 
 main().catch((e) => {

@@ -1,0 +1,17 @@
+[Unit]
+Description=App Bola scheduled backup (staging)
+
+[Service]
+Type=oneshot
+User=bola-stage
+SupplementaryGroups=docker
+EnvironmentFile=/etc/bola/backup.env
+ExecStart=/bin/sh -ec 'exec "$${BOLA_HOME}/bundle/migrate.sh" backup --if-due'
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+Nice=10
+CPUQuota=100%
+MemoryHigh=1536M
+MemoryMax=2G
+TimeoutStartSec=6h

@@ -1,0 +1,5 @@
+# WIB. Kunci yang sama dipakai pemulihan, semua job dan snapshot host.
+0 3 * * * flock -n /app/state/jobs.lock ./node_modules/.bin/tsx scripts/recover-jobs.ts run fdorg
+21 4,16 * * * flock -n /app/state/jobs.lock ./node_modules/.bin/tsx scripts/recover-jobs.ts run refresh
+0 9,18 * * * flock -n /app/state/jobs.lock ./node_modules/.bin/tsx scripts/recover-jobs.ts run odds
+10 14 * * * flock -n /app/state/jobs.lock ./node_modules/.bin/tsx scripts/recover-jobs.ts run fix4

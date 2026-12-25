@@ -20,20 +20,21 @@
  *      ISO UTC ditulis ke `analysis_snapshots.db.meta` key
  *      `free_refresh_last_success_utc` lewat `catatRefreshSukses`
  *      (upsert atomik + monoton). Kegagalan langkah data mana pun →
- *      marker lama utuh; kegagalan MENULIS marker dicatat eksplisit
- *      sebagai kegagalan marker (bukan kegagalan impor/publikasi) dan
- *      tidak membatalkan keberhasilan langkah data.
+ *      marker lama utuh; kegagalan menulis marker dilaporkan parsial
+ *      dan tetap menjalankan checkpoint.
  *  10. wal-checkpoint.ts — PRAGMA wal_checkpoint(PASSIVE) atas
  *      thestats_dataset.db (evaluasi WAL A4): triplet dicatat ke log;
  *      langkah ini TIDAK PERNAH menggagalkan rantai (selalu exit 0).
  *
- * Setiap langkah spawnSync npx tsx dengan stdio inherit; ringkasan satu
+ * Setiap langkah berjalan di proses terpisah; ringkasan satu
  * baris per langkah (nama + exit code + durasi); exit non-nol bila ada
  * langkah yang gagal (rantai berhenti di langkah itu).
  *
  * Pakai: npx tsx scripts/free-refresh.ts
  */
-import { spawnSync } from "node:child_process";
+import { printJobResult, runJobScript } from "../lib/ops/job-result";
+import { reconcilePublications } from "../lib/ops/job-evidence";
+import type { JobOutcome } from "../lib/ops/job-journal";
 import { catatRefreshSukses } from "../lib/picks/packages";
 
 interface Step {
@@ -59,59 +60,90 @@ const STEPS: Step[] = [
   { name: "wal-checkpoint", script: "scripts/wal-checkpoint.ts", scriptArgs: [] },
 ];
 
-/** Jalankan satu langkah; kembalikan true bila exit 0. */
-function jalankanLangkah(step: Step): boolean {
-  const t0 = Date.now();
-  const res = spawnSync("npx", ["tsx", step.script, ...step.scriptArgs], {
-    stdio: "inherit",
-    env: process.env,
-    cwd: process.cwd(),
+async function main() {
+  const options = process.argv.slice(2);
+  const seasonArgs = options.filter((arg) => arg.startsWith("--season="));
+  const publicationArgs = options.filter((arg) =>
+    arg.startsWith("--hold-publication-until=") || arg === "--hold-publication",
+  );
+  if (seasonArgs.some((arg) => !/^--season=\d{4}$/.test(arg))) throw new Error("Kode musim refresh tidak valid");
+  const steps = STEPS.flatMap((step) => {
+    if (step.name === "import-free-feed" && seasonArgs.length > 0) {
+      // Ambil hasil musim sebelumnya sebelum fixture musim saat ini.
+      return seasonArgs.map((arg, index) => index < seasonArgs.length - 1
+        ? { ...step, name: `import-free-feed-${arg.slice(-4)}`, scriptArgs: [arg, "--results"] }
+        : { ...step, scriptArgs: [arg] });
+    }
+    if (step.name === "pick-slate") return { ...step, scriptArgs: [...step.scriptArgs, ...publicationArgs] };
+    return step;
   });
-  const durS = ((Date.now() - t0) / 1000).toFixed(1);
-  console.log(`[free-refresh] ${step.name}: exit=${res.status ?? "null"} durasi=${durS}s`);
-  return res.status === 0;
-}
 
-function main() {
-  // Langkah data = semua kecuali penutup WAL; marker sukses hanya
-  // boleh ditulis di antara langkah data terakhir dan penutup itu.
-  const langkahData = STEPS.filter((s) => s.name !== "wal-checkpoint");
-  const langkahWal = STEPS.find((s) => s.name === "wal-checkpoint");
-  let failed: string | null = null;
-  for (const step of langkahData) {
-    if (!jalankanLangkah(step)) {
-      failed = step.name;
-      break;
+  const stepsUtc: Record<string, string> = {};
+  let changes: number | null = null;
+  let markerUtc: string | null = null;
+  let failure: string | null = null;
+  let publications: ReturnType<typeof reconcilePublications> | null = null;
+  let slateEvidence: JobOutcome['evidence'];
+  for (const step of steps) {
+    const stepArgs = [...step.scriptArgs];
+    if (step.name === "pick-slate" && options.includes("--recover-publications")) {
+      const unknownUntil = options.find((arg) => arg.startsWith("--unknown-history-until="))?.split("=")[1];
+      publications = reconcilePublications(false, unknownUntil ?? null);
+      if (publications.some((result) => result.status === "failed" || result.status === "held_history")) {
+        stepArgs.push("--hold-publication");
+      }
+    }
+    const t0 = Date.now();
+    const res = await runJobScript(step.script, stepArgs);
+    if (res.signal) throw new Error(`Langkah ${step.name} terputus oleh ${res.signal}`);
+    const finishedUtc = new Date().toISOString();
+    console.log(`[free-refresh] ${step.name}: exit=${res.exitCode ?? "null"} durasi=${((Date.now() - t0) / 1000).toFixed(1)}s`);
+    const slate = res.results.find((entry) => entry.job === "slate");
+    if (slate) {
+      changes = slate.changes;
+      slateEvidence = slate.evidence;
+    }
+    if (res.exitCode !== 0) {
+      failure = step.name;
+      // Wal dapat gagal hanya bila proses/skrip tidak dapat dijalankan.
+      if (step.name !== "pick-slate") break;
+      // Skor yang sudah terimpor tetap dapat menilai pilihan ketika publikasi parsial.
+      continue;
+    }
+    stepsUtc[step.name] = finishedUtc;
+    if (step.name === "resolve-pick-outcomes") {
+      if (failure) break;
+      try {
+        const moved = catatRefreshSukses(finishedUtc);
+        markerUtc = finishedUtc;
+        console.log(`[free-refresh] marker refresh sukses: ${markerUtc}` +
+          (moved ? "" : " (tidak digeser — cap tersimpan lebih baru)"));
+      } catch (error) {
+        console.error("[free-refresh] MARKER GAGAL DITULIS:", error);
+        failure = "marker";
+      }
     }
   }
-  if (failed) {
-    console.log(`[free-refresh] SELESAI DENGAN KEGAGALAN di langkah ${failed}.`);
-    process.exit(1);
-  }
 
-  // Semua langkah data sukses (termasuk nol pick baru) → geser marker.
-  // Kegagalan menulis marker dicatat eksplisit dan terpisah: langkah
-  // data SUDAH berhasil, jadi rantai tetap ditutup dengan checkpoint.
-  try {
-    const cap = new Date().toISOString();
-    const bergerak = catatRefreshSukses(cap);
-    console.log(
-      `[free-refresh] marker refresh sukses: ${cap}` +
-        (bergerak ? "" : " (tidak digeser — cap tersimpan lebih baru)"),
-    );
-  } catch (err) {
-    console.error(
-      `[free-refresh] MARKER GAGAL DITULIS (langkah data sukses; ini kegagalan pencatatan marker, bukan impor/publikasi): ${
-        err instanceof Error ? err.message : String(err)
-      }`,
-    );
+  if (failure) {
+    console.log(`[free-refresh] SELESAI DENGAN KEGAGALAN di langkah ${failure}.`);
+    process.exitCode = 1;
+  } else {
+    console.log("[free-refresh] SELESAI: semua langkah sukses (mode bebas, tanpa Sportmonks).");
   }
-
-  if (langkahWal && !jalankanLangkah(langkahWal)) {
-    console.log("[free-refresh] SELESAI DENGAN KEGAGALAN di langkah wal-checkpoint.");
-    process.exit(1);
-  }
-  console.log("[free-refresh] SELESAI: semua langkah sukses (mode bebas, tanpa Sportmonks).");
+  printJobResult({
+    job: "refresh",
+    status: failure ? (Object.keys(stepsUtc).length > 0 ? "partial" : "failed") : changes ? "success" : "no_changes",
+    reason: failure ? `Langkah gagal: ${failure}` : "Rantai refresh selesai; hitungan perubahan slate dicatat",
+    changes,
+    evidence: {
+      steps_utc: stepsUtc, marker_utc: markerUtc, seasons: seasonArgs.map((arg) => arg.slice(-4)),
+      publications, slate: slateEvidence ?? null,
+    },
+  });
 }
 
-main();
+main().catch((error) => {
+  console.error("[free-refresh] GAGAL:", error);
+  process.exitCode = 1;
+});

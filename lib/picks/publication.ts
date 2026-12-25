@@ -661,6 +661,28 @@ const PICK_PUBLISH_COLUMNS =
   "published_prob, probability_basis, published_error, evidence_quality, evidence_source, evidence_age_sec, " +
   "odds_bookmaker, odds_period, odds_line, odds_decimal, odds_captured_utc, odds_note";
 
+function packageMatchesIntent(intent: IntentRow, input: StoredInput): boolean {
+  const pkgRow = getPackagesDb()
+    .prepare(
+      "SELECT match_id, trigger, computed_utc, payload_json FROM packages WHERE id = ?",
+    )
+    .get(intent.package_id) as
+    | {
+        match_id: string;
+        trigger: string;
+        computed_utc: string;
+        payload_json: string;
+      }
+    | undefined;
+  return pkgRow !== undefined &&
+    pkgRow.match_id === input.source_match_id &&
+    pkgRow.trigger === input.package.trigger &&
+    pkgRow.computed_utc === intent.package_computed_utc &&
+    sha256(pkgRow.payload_json) === intent.package_hash &&
+    intent.package_key ===
+      packageKeyOf(pkgRow.match_id, pkgRow.trigger, pkgRow.computed_utc);
+}
+
 export function commitPublication(
   operationKey: string,
   opts: CommitOptions,
@@ -699,41 +721,6 @@ export function commitPublication(
       .get(operationKey) as { input_json: string }).input_json,
   ) as StoredInput;
 
-  // --- Paket harus sudah tertulis sebelum isinya bisa diverifikasi.
-  if (intent0.package_id === null) {
-    return {
-      operation_key: operationKey,
-      status: "failed",
-      pick_ids: [],
-      package_id: null,
-      reason: "package_not_written",
-    };
-  }
-
-  // --- Verifikasi paket: identitas + hash isi harus cocok dengan intent.
-  // Baris paket immutable sesudah tertulis, jadi bacaan ini aman di luar
-  // lock; keputusan cutoff TIDAK dibuat di sini (lihat transaksi di bawah).
-  const pkgRow = getPackagesDb()
-    .prepare(
-      "SELECT match_id, trigger, computed_utc, payload_json FROM packages WHERE id = ?",
-    )
-    .get(intent0.package_id) as
-    | {
-        match_id: string;
-        trigger: string;
-        computed_utc: string;
-        payload_json: string;
-      }
-    | undefined;
-  const pkgOk =
-    pkgRow !== undefined &&
-    pkgRow.match_id === input.source_match_id &&
-    pkgRow.trigger === input.package.trigger &&
-    pkgRow.computed_utc === intent0.package_computed_utc &&
-    sha256(pkgRow.payload_json) === intent0.package_hash &&
-    intent0.package_key ===
-      packageKeyOf(pkgRow.match_id, pkgRow.trigger, pkgRow.computed_utc);
-
   // --- SATU transaksi commit (review K8 butir 3A): lock writer diambil
   // DULU, lalu di dalam lock dibaca keadaan fixture terkini dan jam
   // aktual — jam dibaca TERAKHIR, dan bacaan akhir itu (verifiedNow)
@@ -768,6 +755,7 @@ export function commitPublication(
       // Keadaan fixture TERKINI (status + kickoff) dari sumber otoritatif,
       // lalu jam aktual. Urutan ini penting: bacaan status yang lambat
       // tidak boleh menyisakan jam basi — jam dibaca sesudahnya.
+      const packageOk = intentTx.package_id !== null && packageMatchesIntent(intentTx, input);
       const stateNow = opts.fixture_state();
       const statusNow = normalizeMatchStatus(stateNow?.status ?? null);
       const kickoffNow = stateNow?.kickoff_utc ?? input.kickoff_utc;
@@ -794,7 +782,15 @@ export function commitPublication(
           package_id: intentTx.package_id,
           reason: rejectReason,
         };
-      } else if (!pkgOk) {
+      } else if (intentTx.package_id === null) {
+        result = {
+          operation_key: operationKey,
+          status: "failed",
+          pick_ids: [],
+          package_id: null,
+          reason: "package_not_written",
+        };
+      } else if (!packageOk) {
         db.prepare(
           `UPDATE publication_intents SET state = 'failed', detail = 'package_mismatch', updated_utc = ?
            WHERE operation_key = ? AND state NOT IN ('committed','rejected_cutoff')`,
@@ -1035,6 +1031,36 @@ export function listPendingIntents(): IntentRow[] {
        ORDER BY created_utc ASC`,
     )
     .all() as unknown as IntentRow[];
+}
+
+/** Lanjutkan tepat satu intent yang sudah tersimpan, dengan input dan kunci asalnya. */
+export function resumePublication(operationKey: string, opts: CommitOptions): CommitResult {
+  const db = getPicksDb();
+  const row = db.prepare("SELECT * FROM publication_intents WHERE operation_key = ?")
+    .get(operationKey) as (IntentRow & { input_json: string }) | undefined;
+  if (!row) throw new Error(`Intent tidak ditemukan: ${operationKey}`);
+  if (row.state === "failed") {
+    return { operation_key: operationKey, status: "failed", pick_ids: [], package_id: row.package_id, reason: row.detail ?? "intent_failed" };
+  }
+  if (row.state === "committed" || row.state === "rejected_cutoff") {
+    return commitPublication(operationKey, opts);
+  }
+  const input = JSON.parse(row.input_json) as StoredInput;
+  const computedUtc = input.package.computed_utc;
+  const fingerprint = fingerprintOf(input, computedUtc);
+  if (fingerprint !== row.input_fingerprint ||
+      operationKeyOf(input, fingerprint) !== operationKey ||
+      packageKeyOf(input.source_match_id, input.package.trigger, computedUtc) !== row.package_key ||
+      sha256(JSON.stringify(input.package.payload)) !== row.package_hash) {
+    throw new Error(`Input atau kunci intent tidak cocok: ${operationKey}`);
+  }
+  if (row.state === "intent") {
+    // Jika cutoff telah lewat, tolak dalam transaksi tanpa menulis paket baru.
+    const current = commitPublication(operationKey, opts);
+    if (current.reason !== "package_not_written") return current;
+    beginPublication(input, opts.now());
+  }
+  return commitPublication(operationKey, opts);
 }
 
 export function getIntent(operationKey: string): IntentRow | null {

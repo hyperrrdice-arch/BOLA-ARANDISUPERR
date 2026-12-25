@@ -16,3 +16,13 @@ tasks/*
 .env.local
 *.log
 coverage
+
+# Jangan kirim cache Python, snapshot, outbox atau konfigurasi lokal ke builder.
+**/__pycache__/
+.env.*
+!.env.example
+data/backups/
+data/*.db*
+data/*.tar*
+**/*.sqlite*
+**/outbox/

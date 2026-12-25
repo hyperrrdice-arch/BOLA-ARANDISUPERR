@@ -137,6 +137,7 @@ import {
 import { selectMarketQuote } from "../lib/market/market-snapshot";
 import { GATE_LABEL } from "../lib/web/format";
 import { execSync } from "node:child_process";
+import { printJobResult } from "../lib/ops/job-result";
 
 function openRo(p: string): DatabaseSync {
   return new DatabaseSync(p, { readOnly: true });
@@ -261,6 +262,12 @@ async function main() {
     process.exit(1);
   }
   const writeLedger = true;
+  const holdAllPublication = args.includes("--hold-publication");
+  const holdUntil = args.find((arg) => arg.startsWith("--hold-publication-until="))?.split("=")[1];
+  const holdUntilMs = holdUntil === undefined ? null : Date.parse(holdUntil);
+  if (holdUntilMs !== null && !Number.isFinite(holdUntilMs)) {
+    throw new Error("Batas tahan publikasi tidak valid");
+  }
 
   // --- Env: muat .env.local lalu kosongkan kunci API SEBELUM impor pipeline.
   try {
@@ -588,6 +595,8 @@ async function main() {
   let ledgerCutoffRejected = 0;
   let processed = 0;
   let packagesWritten = 0;
+  let writeFailures = 0;
+  let historyHeld = 0;
   let mtTwinsSkipped = 0;
   let linkedTwinsSkipped = 0;
   let unlinkedTwinsSkipped = 0;
@@ -659,6 +668,11 @@ async function main() {
     processed++;
     const tag = `[${processed}/${Math.min(fixtures.length, limit)}] ${fx.home_team_name} vs ${fx.away_team_name}`;
     const t0 = Date.now();
+    if (holdAllPublication || (holdUntilMs !== null && Date.parse(fx.utc_date) <= holdUntilMs)) {
+      historyHeld++;
+      unrated.push({ fixture: fx, reason: "Publikasi ditahan karena riwayat ledger belum dapat dibuktikan" });
+      continue;
+    }
 
     // --- Saringan kembar tertaut (Fase 0 R-03 + Lanjut-4): baris yang
     // merupakan kembar katalog dari baris kanonik tidak menulis
@@ -928,11 +942,14 @@ async function main() {
               },
             );
             packageId = res.package_id;
-            packagesWritten++;
-            if (res.status === "published" || res.status === "already_committed") {
+            if (res.status === "published") {
               ledgerWritten += res.pick_ids.length;
+              packagesWritten++;
+            } else if (res.status === "already_committed") {
+              console.log(`${tag} → publikasi sudah tercatat`);
             } else if (res.status === "rejected_cutoff") {
               ledgerCutoffRejected++;
+              packagesWritten++;
               console.log(
                 `${tag} → publikasi ditolak saat commit (${res.reason ?? "cutoff"}) — paket tetap analisis internal`,
               );
@@ -950,9 +967,10 @@ async function main() {
             }
             const pkg = writePackage(pkgInput);
             packageId = pkg.id;
-            packagesWritten++;
+            if (pkg.inserted) packagesWritten++;
           }
         } catch (e) {
+          writeFailures++;
           legs = null;
           failReason = `store paket gagal: ${e instanceof Error ? e.message : String(e)}`;
         }
@@ -1066,6 +1084,8 @@ async function main() {
       legs_by_grade: legsByGrade,
       unrated_reason_counts: reasonCounts,
       packages_written: packagesWritten,
+      write_failures: writeFailures,
+      history_held_fixtures: historyHeld,
       mt_twin_fixtures_skipped: mtTwinsSkipped,
       linked_twin_fixtures_skipped: linkedTwinsSkipped,
       unlinked_twin_fixtures_skipped: unlinkedTwinsSkipped,
@@ -1191,6 +1211,13 @@ async function main() {
     `\nSelesai: rated ${rated.length}, unrated ${unrated.length}, kaki A/B/C = ${legsByGrade.A}/${legsByGrade.B}/${legsByGrade.C}, paket tersimpan ${packagesWritten}, kembar tertaut dilewati ${linkedTwinsSkipped}, kembar tak tertaut ditahan ${unlinkedTwinsSkipped}, ledger live-run +${ledgerWritten}.`,
   );
   console.log("Tertulis: tasks/pick-slate-latest.json + tasks/pick-slate-latest.md");
+  const changes = packagesWritten + ledgerWritten;
+  printJobResult({
+    job: "slate", status: writeFailures > 0 ? "partial" : changes > 0 ? "success" : "no_changes", changes,
+    reason: writeFailures > 0 ? "Penulisan paket atau ledger gagal" : "Slate selesai",
+    evidence: { packages_written: packagesWritten, picks_written: ledgerWritten, write_failures: writeFailures, history_held: historyHeld },
+  });
+  if (writeFailures > 0) process.exitCode = 1;
 }
 
 main().catch((e) => {
