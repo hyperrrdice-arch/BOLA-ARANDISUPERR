@@ -27,17 +27,19 @@ const TAB: { id: IdTabRekam; label: string }[] = [
 ];
 
 export default function TabRekam({
+  awal = "dinilai",
   hitungan,
   panelDinilai,
   panelMenunggu,
   panelBatal,
 }: {
+  awal?: IdTabRekam;
   hitungan: Record<IdTabRekam, number>;
   panelDinilai: ReactNode;
   panelMenunggu: ReactNode;
   panelBatal: ReactNode;
 }) {
-  const [aktif, setAktif] = useState<IdTabRekam>("dinilai");
+  const [aktif, setAktif] = useState<IdTabRekam>(awal);
   const tombolRef = useRef<Array<HTMLButtonElement | null>>([]);
   const [penanda, setPenanda] = useState<{ kiri: number; lebar: number; atas: number } | null>(null);
 
@@ -69,7 +71,10 @@ export default function TabRekam({
       onClick={(e) => {
         const t = (e.target as HTMLElement).closest<HTMLElement>("[data-alih-tab]");
         const tujuan = t?.dataset.alihTab as IdTabRekam | undefined;
-        if (tujuan && TAB.some((x) => x.id === tujuan)) setAktif(tujuan);
+        if (tujuan && TAB.some((x) => x.id === tujuan)) {
+          setAktif(tujuan);
+          tombolRef.current[TAB.findIndex((x) => x.id === tujuan)]?.focus();
+        }
       }}
     >
       <div role="tablist" aria-label="Status pilihan" className="relative flex flex-wrap gap-2 border-b border-hairline">

@@ -1,13 +1,3 @@
-/**
- * KEPALA HALAMAN + NAVIGASI BAWAH.
- * Desktop: wordmark "Bola." (Barlow Condensed tebal miring, titik
- * jingga) di kiri, lima tautan di sebelahnya, aksi "Cari tim" di kanan
- * menuju kolom pencarian daftar yang sedang dibuka (Analisa/Jadwal).
- * Ponsel: wordmark + cari di atas (tinggi kepala ±56 px), lima tujuan
- * tetap di bawah (NavClient). Garis halus menutup kepala.
- * Beranda memakai kepala tanpa aksi cari (`denganCari={false}`):
- * hero-nya hanya berisi wordmark + navigasi global.
- */
 import { Suspense } from "react";
 import Link from "next/link";
 import NavClient, {
@@ -22,10 +12,14 @@ export function Wordmark() {
   return (
     <Link
       href="/"
-      aria-label="Bola — beranda"
-      className="font-display inline-flex min-h-[44px] items-center text-[30px] leading-none font-bold tracking-[0.01em] text-tinta italic"
+      aria-label="Arandi Bola — beranda"
+      className="arandi-brand"
     >
-      Bola<span className="text-jingga not-italic">.</span>
+      <svg aria-hidden="true" width="34" height="36" viewBox="0 0 34 36" fill="currentColor">
+        <path d="M1 29 15 3h7L8 29zM13 29l4-7h8l-5-10 4-7 10 24z" />
+        <path d="M11 32h19l-2 3H9z" />
+      </svg>
+      <span>Arandi<span className="arandi-brand-sport">Bola</span></span>
     </Link>
   );
 }
@@ -33,7 +27,7 @@ export function Wordmark() {
 export function TopBar({ denganCari = true }: { denganCari?: boolean }) {
   return (
     <>
-      <header className="border-b border-garis">
+      <header className="arandi-top">
         <div className="shell-x mx-auto flex w-full max-w-[1200px] items-center gap-5 py-1.5 md:gap-9">
           <Wordmark />
           <Suspense fallback={<NavStatic />}>

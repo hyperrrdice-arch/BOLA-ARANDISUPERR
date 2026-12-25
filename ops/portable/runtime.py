@@ -46,7 +46,13 @@ def settings(home):
     names = set()
     private = path.is_file() and not path.is_symlink() and not path.stat().st_mode & 0o077
     if private:
-        for line in path.read_text().splitlines():
+        lines = path.read_text().splitlines()
+        # Pilihan eksplisit tanpa kredensial. File kosong atau campuran tetap
+        # mengikuti pemeriksaan konfigurasi provider di bawah.
+        if lines == ["BOLA_FEED_PROFILE=free"]:
+            return {"private_env": True, "profile": "free", "missing": [],
+                    "unconfigured": sorted(REQUIRED + OPTIONAL)}
+        for line in lines:
             name, sep, value = line.partition("=")
             if sep and not value.strip().startswith("your_") and value.strip() not in ("", "''", '""', "dummy-build-only"):
                 names.add(name)

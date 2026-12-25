@@ -141,7 +141,7 @@ export function heatStyleRedup(prob: number, max: number): { backgroundColor: st
 /** Streaming fallback for data islands (Cache Components: Suspense). */
 export function PageLoading({ label }: { label: string }) {
   return (
-    <div className="py-16" role="status" aria-label={label}>
+    <div className="arandi-loading" role="status" aria-label={label}>
       <p className="text-sm text-mid-gray">{label}</p>
       <div className="mono-loading-bar-container mt-4 max-w-xs">
         <div className="mono-loading-bar" />
@@ -152,7 +152,7 @@ export function PageLoading({ label }: { label: string }) {
 
 export function EmptyState({ title, note }: { title: string; note?: string }) {
   return (
-    <div className="py-16 text-center">
+    <div className="arandi-empty text-center">
       <p className="text-[17px] font-medium text-ink">{title}</p>
       {note && <p className="mx-auto mt-2 max-w-md text-sm leading-relaxed text-mid-gray">{note}</p>}
     </div>
@@ -169,7 +169,7 @@ export function SectionHead({
   right?: ReactNode;
 }) {
   return (
-    <div className="flex items-end justify-between gap-4">
+    <div className="arandi-section-head flex flex-wrap items-end justify-between gap-4">
       <div>
         <h2 className="font-display text-2xl font-semibold tracking-[-0.01em] text-ink">{label}</h2>
         {sub && <p className="mt-1.5 text-sm text-mid-gray">{sub}</p>}

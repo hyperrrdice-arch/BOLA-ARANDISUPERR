@@ -23,9 +23,12 @@ const barlow = Barlow_Condensed({
 });
 
 export const metadata: Metadata = {
-  title: "Bola — jadwal, peluang, dan rekam hasil pertandingan",
+  title: {
+    default: "Arandi Bola — Jadwal, analisa dan hasil pertandingan",
+    template: "Arandi · %s",
+  },
   description:
-    "Probabilitas pertandingan dari model terkalibrasi. Setiap pilihan tercatat sebelum sepak mula dan dinilai dari skor akhir.",
+    "Probabilitas pertandingan dari model terkalibrasi. Setiap pilihan tercatat sebelum sepak mula dan dinilai dari skor 90 menit.",
 };
 
 export default function RootLayout({

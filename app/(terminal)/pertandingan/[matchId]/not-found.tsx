@@ -8,7 +8,7 @@ import TautanKembali404 from "@/components/jadwal/TautanKembali404";
  */
 export default function LagaTidakDitemukan() {
   return (
-    <div className="py-16 text-center">
+    <div className="arandi-empty text-center">
       <p className="text-[17px] font-medium text-ink">Pertandingan tidak ditemukan</p>
       <p className="mx-auto mt-2 max-w-md text-sm leading-relaxed text-mid-gray">
         Alamat ini tidak menunjuk pertandingan mana pun di jadwal.

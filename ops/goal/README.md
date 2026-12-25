@@ -11,6 +11,23 @@ Proses Python 3.11+ di host Linux memperkaya hasil dan statistik. Satu timer per
 - Impor awal menyasar prediksi ML1 tertunda. Sesudah pemasangan, jadwal Sportmonks yang sudah terlihat sebelum kickoff juga bisa dilengkapi tanpa membuat prediksi baru. Hasil yang diterima disimpan bersama UID, alias dan revisi dalam satu transaksi dataset. Transaksi ML1 berikutnya mengambil hanya prediksi yang masih tertunda. Jika proses berhenti di antaranya, jalankan ulang. Bukti dari `goal_links` bisa diproses kembali tanpa menggandakan hasil.
 - Pengambilan REST memakai kunci proses sendiri. Penulisan aplikasi memakai `live/state/jobs.lock` bersama scheduler dan backup. Host selain fase `active` dilewati. Hanya delapan database aplikasi yang ikut backup standar. Cache, ledger request dan rahasia harus dikelola terpisah.
 
+## Percepatan grading `picks.db` tanpa akses Docker di service GOAL
+
+Tepat sebelum transaksi dengan laga baru di-commit di bawah `jobs.lock`, proses host menulis penanda atomik `live/state/goal-settlement.request` (mode `0600`, tidak masuk snapshot standar). Kegagalan menulis penanda membatalkan transaksi. Jika transaksi dibatalkan setelah penanda ditulis, pemeriksaan tambahan aman diulang. Service `bola-goal.service` **tidak** memerlukan akses socket Docker.
+
+Di dalam container scheduler, [jobs.cron](../portable/jobs.cron) memeriksa penanda itu setiap 10 menit:
+- Bila penanda tidak ada (GOAL belum dikonfigurasi atau belum ada laga baru), perintah langsung selesai dengan exit `0` tanpa mengambil lock dan tanpa menjalankan Node.
+- Bila penanda ada, [settle-pending.mjs](settle-pending.mjs) mengambil `flock -n /app/state/jobs.lock`, lalu menjalankan `scripts/resolve-pick-outcomes.ts` secara lokal (tanpa panggilan API, memakai aturan koreksi skor yang sama dengan refresh).
+- Jika berhasil, consumer mencatat `backup.request` (bila belum ada) lalu menghapus `goal-settlement.request` hanya jika `request_id` masih cocok.
+- Jika gagal, penanda dipertahankan dan `attempts` dinaikkan untuk percobaan ulang otomatis. Setelah 5 kegagalan atau JSON tidak sah, penanda dikarantina ke `live/state/goal-settlement.failed` untuk pemeriksaan operator.
+
+### Rollout & rollback percepatan grading
+
+1. Salin `ops/goal/daily.py` dan `ops/goal/sync.py` terbaru bersama-sama ke `/opt/bola-goal/` di host (`systemctl list-timers bola-goal.timer` tidak perlu diubah).
+2. Deploy image rilis baru yang memuat `ops/goal/settle-pending.mjs` dan `ops/portable/jobs.cron` terbaru ke container scheduler.
+3. Urutan aman: rilis scheduler terlebih dahulu atau host terlebih dahulu sama-sama aman — jika scheduler belum diperbarui, penanda `goal-settlement.request` cukup menunggu tanpa mengganggu `16.21 WIB`.
+4. Rollback: hapus baris `goal-settlement` di `jobs.cron` (atau kembalikan rilis image sebelumnya) dan hapus `live/state/goal-settlement.request` bila masih ada; penilaian kembali mengikuti jadwal `refresh` 16.21 WIB.
+
 ## Pemasangan dan migrasi
 
 Dari akar checkout yang sudah lulus CI, sebagai root pada host dengan operator `bola-stage`, runtime aktif di `/srv/bola-live/runtime`, dan backup yang sudah diverifikasi. Tempatkan kunci pada file privat milik root `/etc/bola/goal.key` mode 0600 lewat saluran privat. Jangan gunakan argumen CLI untuk nilai kuncinya.
@@ -37,4 +54,6 @@ Periksa jumlah pertandingan, penilaian baru, konflik, sisa kuota, kesehatan web 
 
 Sebelum memindahkan penulis atau menghentikan job, jalankan `systemctl disable --now bola-goal.timer` dan tunggu service selesai. Pertahankan cache privat. Pasang ulang alat dan kunci di host baru setelah pemulihan dan konfirmasi penulis lama mati. Jika data bermasalah, tahan job, bandingkan `goal_links`, revisi skor dan `goal_evidence` dengan snapshot pra-impor. Pulihkan hanya di tujuan kosong dan rekonsiliasi perubahan sesudah snapshot sebelum mengganti penulis. Jangan menimpa database yang masih aktif.
 
-Pengujian lokal tanpa jaringan memakai `python3 -B -m unittest discover -s ops/goal`.
+Pengujian lokal tanpa jaringan:
+- `python3 -B -m unittest discover -s ops/goal`
+- `node --test ops/goal/test_settle_pending.mjs`

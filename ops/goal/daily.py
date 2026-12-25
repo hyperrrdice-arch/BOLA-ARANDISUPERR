@@ -6,10 +6,49 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import uuid
 
 import collect
 from identity import HERE, moment, regulation
 from sync import merge, read_only, require, utc
+
+SETTLEMENT_MARKER = "goal-settlement.request"
+
+
+def _write_json_atomic(path, payload):
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    with tmp.open("w", encoding="utf-8") as handle:
+        json.dump(payload, handle)
+        handle.write("\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+    fd = os.open(path.parent, os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _record_settlement_request(state_dir, matches_added):
+    marker = state_dir / SETTLEMENT_MARKER
+    prev_matches = 0
+    if marker.exists():
+        try:
+            old = json.loads(marker.read_text(encoding="utf-8"))
+            if isinstance(old, dict):
+                prev_matches = int(old.get("matches_added") or 0)
+        except (OSError, ValueError, TypeError):
+            prev_matches = 0
+    _write_json_atomic(marker, {
+        "version": 1,
+        "request_id": uuid.uuid4().hex,
+        "requested_utc": utc(),
+        "source": "goal",
+        "matches_added": prev_matches + matches_added,
+        "attempts": 0,
+    })
 
 
 @contextmanager
@@ -73,13 +112,12 @@ def run(home, work, key=None, *, seed=False):
         with job_lock(live / "state/jobs.lock", wait=True):
             if not active(home):
                 return {"skipped": "inactive"}
-            result = merge(live, cache, days)
+            state_dir = live / "state"
+            result = merge(live, cache, days, before_commit=lambda n: _record_settlement_request(state_dir, n))
             if result["matches_added"] or result["graded"]:
-                marker = live / "state/backup.request"
+                marker = state_dir / "backup.request"
                 if not marker.exists():
-                    tmp = marker.with_suffix(".goal")
-                    tmp.write_text(json.dumps({"requested_utc": utc(), "job": "goal", "status": "success"}))
-                    tmp.replace(marker)
+                    _write_json_atomic(marker, {"requested_utc": utc(), "job": "goal", "status": "success"})
         return dict(result, completed_at=utc(), cache_calls_utc=calls,
                     remaining=quota[0] if quota else None, reset=quota[1] if quota else None)
 

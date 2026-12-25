@@ -133,16 +133,21 @@ export function evaluateSelection(
   return sumWhere(matrix, [pred]);
 }
 
-function sumWhere(matrix: number[][], preds: ScorePredicate[]): number {
+function sumWhere(matrix: number[][], preds: ScorePredicate[]): number | null {
+  if (!matrix.length) return null;
   let sum = 0;
+  let mass = 0;
   for (let h = 0; h < matrix.length; h++) {
     const row = matrix[h];
-    if (!row) continue;
+    if (!Array.isArray(row) || !row.length) return null;
     for (let a = 0; a < row.length; a++) {
-      if (preds.every((p) => p(h, a))) sum += row[a] ?? 0;
+      const cell = row[a];
+      if (!Number.isFinite(cell) || cell < 0 || cell > 1) return null;
+      mass += cell;
+      if (preds.every((p) => p(h, a))) sum += cell;
     }
   }
-  return sum;
+  return mass > 0 && mass <= 1 + 1e-8 ? Math.min(1, sum) : null;
 }
 
 /** Basis probabilitas grup: "matrix" = joint eksak dari matriks model. */
@@ -237,7 +242,12 @@ export function combineSlip(picks: SlipPick[]): SlipResult {
     let alasan: string | null = null;
     let basis: GroupBasis;
     if (group.length === 1) {
-      prob = group[0].prob;
+      const value = group[0].prob;
+      prob = Number.isFinite(value) && value >= 0 && value <= 1 ? value : null;
+      if (prob === null) {
+        unavailable = true;
+        alasan = "Peluang terbit tidak valid";
+      }
       basis = group[0].probBasis;
     } else {
       const preds = group.map((g) => selectionPredicate(g.market, g.selection));
@@ -269,8 +279,12 @@ export function combineSlip(picks: SlipPick[]): SlipResult {
       }
       if (!edisiBerbeda && matrix && preds.every((p): p is ScorePredicate => p !== null)) {
         prob = sumWhere(matrix, preds);
-        exact = true;
-        exactSameMatch = true;
+        exact = prob !== null;
+        exactSameMatch ||= exact;
+        if (prob === null) {
+          unavailable = true;
+          alasan = "Matriks skor tidak valid";
+        }
         // Joint eksak dihitung dari matriks MODEL — basisnya "matrix",
         // bukan koreksi empiris lab, seberapa pun akuratnya penjumlahan itu.
         basis = "matrix";

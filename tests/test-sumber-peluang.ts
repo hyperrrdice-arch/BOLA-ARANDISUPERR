@@ -430,7 +430,12 @@ async function main(): Promise<void> {
 
   /* Pulih draf: label konsisten dengan halaman */
   const pulihBy = new Map(hasil.pulih.pilihan.map((p) => [p.key, p]));
-  suite.eq("pulih: tidak ada yang hilang", hasil.pulih.hilang, 0);
+  suite.eq("pulih: hanya kejadian berkonflik ditahan", hasil.pulih.hilang, 1);
+  suite.eq("pulih: semua edisi sah tetap tersedia",
+    [...pulihBy.keys()].sort(),
+    hasil.halaman.pilihan.filter((p) => !p.konflik).map((p) => p.key).sort());
+  suite.check("pulih: perwakilan konflik tidak dipakai dalam gabungan",
+    !pulihBy.has("pk_b22_konflik1") && !pulihBy.has("pk_b22_konflik2"));
   for (const uid of ["pk_b22_model", "pk_b22_lab", "pk_b22_fb", "pk_b22_nol"]) {
     suite.eq(
       `pulih: label ${uid} konsisten dengan halaman`,

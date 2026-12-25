@@ -12,6 +12,7 @@ import Crest from "./Crest";
 export interface BarisLagaProps {
   href: string;
   ariaLabel: string;
+  status?: string;
   /** Jam tampil pada zona aktif, mis. "20.00". */
   jam: string;
   home: string;
@@ -31,6 +32,7 @@ export interface BarisLagaProps {
 export default function BarisLaga({
   href,
   ariaLabel,
+  status,
   jam,
   home,
   away,
@@ -42,13 +44,13 @@ export default function BarisLaga({
   kanan,
 }: BarisLagaProps) {
   const barisTim = (nama: string, logo: string | null, gol: number | null) => (
-    <span className="flex items-center gap-2">
+    <span className="arandi-team">
       <Crest url={logo} nama={nama} ukuran={20} />
       <span className="min-w-0 flex-1 text-[17px] leading-snug font-medium break-words text-ink">
         {nama}
       </span>
       {skor && (
-        <span className="w-6 flex-none text-right text-[17px] font-semibold text-ink tabular-nums">
+        <span className="arandi-goals tabular-nums">
           {gol}
         </span>
       )}
@@ -58,10 +60,11 @@ export default function BarisLaga({
     <Link
       href={href}
       aria-label={ariaLabel}
-      className="block transition-colors hover:bg-surface-alt/40"
+      className="arandi-fixture"
+      data-status={status}
     >
-      <span className="flex items-start gap-[16px] sm:gap-6">
-        <span className="w-[48px] flex-none pt-0.5 text-sm whitespace-nowrap text-mid-gray tabular-nums sm:w-[52px]">
+      <span className="arandi-fixture-pair">
+        <span className="arandi-kickoff tabular-nums">
           {jam}
         </span>
         <span className="min-w-0 flex-1">
@@ -71,8 +74,8 @@ export default function BarisLaga({
         {kanan}
       </span>
       {(statusLabel || meta) && (
-        <span className="mt-1.5 block pl-[64px] text-[13px] text-mid-gray sm:pl-[76px]">
-          {statusLabel && <span className="block font-medium">{statusLabel}</span>}
+        <span className="arandi-match-meta">
+          {statusLabel && <span className="arandi-match-state">{statusLabel}</span>}
           {meta}
         </span>
       )}

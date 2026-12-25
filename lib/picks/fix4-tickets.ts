@@ -121,6 +121,7 @@
 //    diimpor dataset adalah celah cakupan, bukan kelas kegagalan
 //    ini; seleksi tanpa nowUtc (semantik pool) tidak berubah.
 // ============================================================================
+import { independentlyScheduled } from "./fixture-schedule";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -276,24 +277,6 @@ export interface Fix4FixtureEvidence {
 type Fix4CanonicalFixture = Pick<CanonicalFixtureRow, "state" | "kickoff_utc" | "kickoff_precision"> &
   Partial<Pick<CanonicalFixtureRow, "competition_id" | "home_cid" | "away_cid" | "stage_or_leg">> &
   { sportmonksId?: string };
-
-/** UID terpisah dan jam yang berbeda perlu bukti pembeda tambahan. */
-function independentlyScheduled(
-  a: Fix4CanonicalFixture,
-  b: Fix4CanonicalFixture,
-): boolean {
-  if (a.kickoff_precision !== "exact" || b.kickoff_precision !== "exact") return false;
-  const kickoffA = Date.parse(a.kickoff_utc ?? "");
-  const kickoffB = Date.parse(b.kickoff_utc ?? "");
-  if (!Number.isFinite(kickoffA) || !Number.isFinite(kickoffB) || kickoffA === kickoffB) return false;
-
-  const stageA = a.stage_or_leg?.trim().toLowerCase();
-  const stageB = b.stage_or_leg?.trim().toLowerCase();
-  return Boolean(
-    (stageA && stageB && stageA !== stageB) ||
-    (a.sportmonksId && b.sportmonksId && a.sportmonksId !== b.sportmonksId),
-  );
-}
 
 /** State kanonik yang membuktikan laga TIDAK berjalan sesuai jadwal terbit. */
 const FIX4_CANONICAL_HOLD_STATES: ReadonlySet<string> = new Set([

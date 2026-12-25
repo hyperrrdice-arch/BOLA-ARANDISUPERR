@@ -39,13 +39,13 @@ async function PilihanContent() {
   const awal = halamanUmpan(umpan, FILTER_UMPAN_BAWAAN, 0);
 
   return (
-    <div>
-      <header className="mb-10">
+    <div className="arandi-picks" id="cari-laga">
+      <header className="arandi-heading">
         <h1 className="font-display text-[2.5rem] leading-tight font-semibold tracking-[-0.02em] text-ink">
           Pilihan pra-laga
         </h1>
         <p className="mt-2 text-[15px] text-mid-gray">
-          Peluang resmi saat terbit, digabung persis dari matriks skor.
+          Susun tiket uji dari 2–10 laga berbeda. Bandingkan peluang terbit dengan odds total dan cek hasilnya di sini.
         </p>
       </header>
 

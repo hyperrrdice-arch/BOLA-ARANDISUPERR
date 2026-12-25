@@ -74,6 +74,7 @@ export default function KontrolJadwal({
   tujuan: "/analisa" | "/pertandingan";
 }) {
   const [panelTerbuka, setPanelTerbuka] = useState(false);
+  const [tanggalDiubah, setTanggalDiubah] = useState(false);
   const tombolFilterRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const tanggalRef = useRef<HTMLInputElement>(null);
@@ -153,7 +154,10 @@ export default function KontrolJadwal({
         <button
           ref={tombolFilterRef}
           type="button"
-          onClick={() => setPanelTerbuka((v) => !v)}
+          onClick={() => {
+            setTanggalDiubah(false);
+            setPanelTerbuka((v) => !v);
+          }}
           aria-expanded={panelTerbuka}
           aria-controls="panel-filter-jadwal"
           className="ml-auto min-h-11 rounded-md border border-hairline-strong bg-paper px-4 py-2 text-[15px] font-medium text-ink"
@@ -198,6 +202,7 @@ export default function KontrolJadwal({
                   type="date"
                   name="tanggal"
                   defaultValue={filter.tanggal}
+                  onChange={() => setTanggalDiubah(true)}
                   className={kelasKontrol}
                 />
               </label>
@@ -241,7 +246,7 @@ export default function KontrolJadwal({
                   ))}
                 </select>
               </label>
-              {filter.mode !== "tanggal" && (
+              {!tanggalDiubah && filter.mode !== "tanggal" && (
                 <input type="hidden" name="mode" value={filter.mode} />
               )}
               {filter.q && <input type="hidden" name="q" value={filter.q} />}

@@ -25,6 +25,8 @@ Buat folder privat lebih dahulu, konfigurasi remote rclone milik operator dan pa
 
 Sediakan `$BOLA_HOME/.env.local` mode 0600 lewat saluran privat. Tulis satu `NAMA=nilai` per baris, tanpa tanda kutip atau ekspansi shell. `plan` menampilkan nama pengaturan yang belum terisi. Siapkan `NINE_ROUTER_BASE_URL`, `NINE_ROUTER_API_KEY`, `STATS_API_KEY` dan `RAPIDAPI_1XBET_KEY`. `FOOTBALL_DATA_API_TOKEN` dipakai untuk hasil football-data.org dan `APIFOOTBALL_API_KEY` untuk odds. Gunakan URL layanan yang dapat dicapai dari container. Jangan menaruh kredensial Drive atau socket Docker di dalam container.
 
+**Mode feed gratis.** Jika host hanya memakai feed gratis, buat `$BOLA_HOME/.env.local` privat (0600) berisi tepat satu baris `BOLA_FEED_PROFILE=free`. Pastikan `plan` melaporkan profil `free`. Layanan tambahan dalam `unconfigured` tetap tanpa akses. Refresh gratis dan FIX-4 mengikuti jadwal. Impor football-data.org dan odds API-Football menunggu token, sehingga kesegaran dapat tetap `degraded`. Batasi akses publik pada halaman dan API yang dipakai antarmuka. Untuk beralih ke layanan berbayar, ganti profil dengan konfigurasi provider lengkap saat layanan berhenti.
+
 ## 2. Siapkan rilis satu kali di mesin build
 
 Dari checkout bersih revisi yang diuji, gunakan ID huruf kecil, angka, titik, strip atau garis bawah, maksimum 63 karakter. Simpan hasil `publish` termasuk `bootstrap_sha256` di tempat tepercaya milik pemilik.

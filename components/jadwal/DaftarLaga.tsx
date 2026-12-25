@@ -13,7 +13,7 @@
  *
  * Grup liga diurutkan prioritas brief §5 (ID kanonik, bukan label);
  * strip lima tanggal menulis mode tanggal pada filter URL; mode
- * pencarian mengganti strip dengan label "Hasil pencarian". Tiga
+ * pencarian mengganti tanggal dengan keterangan di kepala. Tiga
  * keadaan kosong dibedakan persis §6: tanggal kosong, filter tanpa
  * hasil, gagal muat. Halaman ini tidak menghitung model apa pun.
  */
@@ -67,11 +67,7 @@ function StripTanggal({
   now: Date;
 }) {
   if (filter.q) {
-    return (
-      <p className="mt-6 text-[13px] font-semibold tracking-[0.04em] text-sekunder uppercase">
-        Hasil pencarian
-      </p>
-    );
+    return null;
   }
   const strip = daftarStripTanggal(filter.tanggal, filter.tz, now);
   return (
@@ -101,15 +97,14 @@ function StripTanggal({
 /* ------------------------------------------------------ footer Jadwal */
 
 /** Status penyegaran data (B2.2) — kini di footer Jadwal. */
-function KakiPenyegaran({ now, tz }: { now: Date; tz: string }) {
-  const marker = ambilWaktuRefreshTerakhir(now.toISOString());
+function KakiPenyegaran({ marker, tz }: { marker: string | null; tz: string }) {
   return (
-    <footer className="mt-14 border-t border-garis pt-6">
+    <footer className="arandi-refresh">
       <p className="text-[13px] text-sekunder">
         {marker
           ? `Data terakhir diperbarui ${tanggalJamWib(marker, tz)}`
           : "Waktu pembaruan belum tersedia"}
-        {" · Jadwal refresh tiap 12 jam."}
+
       </p>
     </footer>
   );
@@ -211,36 +206,53 @@ export default async function DaftarLaga({
           ? `${tanggalPanjang(jendela.dariUtc, filter.tz)} · Zona waktu ${labelZona(filter.tz)}`
           : `${tanggalPanjang(`${filter.tanggal}T12:00:00.000Z`, filter.tz)} · Zona waktu ${labelZona(filter.tz)}`;
 
+  const marker = ambilWaktuRefreshTerakhir(now.toISOString());
+  const jumlahLive = tersaring.filter((laga) => laga.status === "live").length;
+  const jumlahSelesai = tersaring.filter((laga) => laga.status === "finished").length;
   selesaikanTimerRute(tujuan, t0Timer);
   return (
-    <div className="-mt-[32px] md:mt-0">
-      <header>
-        <h1 className="font-display text-[2.5rem] leading-tight font-semibold tracking-[-0.02em] text-ink">
-          {mode === "analisa" ? "Analisa" : "Jadwal pertandingan"}
-        </h1>
-        <p className="mt-2 text-[15px] text-mid-gray">
-          {subjudul}
-          {cakupan && (
-            <>
-              {" "}· Liputan {tanggalWib(cakupan.dariUtc, filter.tz)} –{" "}
-              {tanggalWib(cakupan.sampaiUtc, filter.tz)}
-            </>
-          )}
-        </p>
+    <div className="arandi-center">
+      <header className="arandi-heading">
+        <div>
+          <h1>{mode === "analisa" ? "Analisa" : "Jadwal pertandingan"}</h1>
+          <p>{filter.q ? `Hasil pencarian · Zona waktu ${labelZona(filter.tz)}` : subjudul}</p>
+        </div>
+        {!gagalMuat && tersaring.length > 0 && (
+          <dl className="arandi-totals" aria-label="Pertandingan sesuai filter">
+            <div><dt>Laga</dt><dd>{tersaring.length}</dd></div>
+            <div><dt>Berlangsung</dt><dd>{jumlahLive}</dd></div>
+            <div><dt>Selesai</dt><dd>{jumlahSelesai}</dd></div>
+          </dl>
+        )}
       </header>
 
-      <StripTanggal filter={filter} tujuan={tujuan} now={now} />
-
-      <KontrolJadwal
-        filter={filter}
-        ligaTersedia={ligaTersedia}
-        negaraTersedia={negaraTersedia}
-        tanggalHariIni={tanggalHariIni}
-        tujuan={tujuan}
-      />
+      <div id="cari-laga" className="arandi-tools">
+        <StripTanggal filter={filter} tujuan={tujuan} now={now} />
+        <KontrolJadwal
+          filter={filter}
+          ligaTersedia={ligaTersedia}
+          negaraTersedia={negaraTersedia}
+          tanggalHariIni={tanggalHariIni}
+          tujuan={tujuan}
+        />
+        <div className="arandi-update">
+          <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none"
+            stroke="currentColor" strokeWidth="1.75" strokeLinecap="round">
+            <path d="M21 12a9 9 0 1 1-3-6.7L21 8m0-5v5h-5M12 7v5l3 2" />
+          </svg>
+          {marker
+            ? <time dateTime={marker}>Diperbarui {tanggalJamWib(marker, filter.tz)}</time>
+            : "Waktu pembaruan belum tersedia"}
+        </div>
+        {cakupan && (
+          <p className="arandi-range">
+            Liputan {tanggalWib(cakupan.dariUtc, filter.tz)} – {tanggalWib(cakupan.sampaiUtc, filter.tz)}
+          </p>
+        )}
+      </div>
 
       {gagalMuat ? (
-        <div className="py-16 text-center">
+        <div className="arandi-empty text-center">
           <p className="text-[17px] font-medium text-ink">Jadwal gagal dimuat</p>
           <p className="mx-auto mt-2 max-w-md text-sm leading-relaxed text-mid-gray">
             Daftar pertandingan tidak dapat dibaca saat ini. Pilihan filter kamu tersimpan di
@@ -256,7 +268,7 @@ export default async function DaftarLaga({
           </p>
         </div>
       ) : tersaring.length === 0 && !filterAktif ? (
-        <div className="py-16 text-center">
+        <div className="arandi-empty text-center">
           <p className="text-[17px] font-medium text-ink">Belum ada jadwal untuk tanggal ini</p>
           <p className="mx-auto mt-2 max-w-md text-sm leading-relaxed text-mid-gray">
             {diLuarLiputan
@@ -273,7 +285,7 @@ export default async function DaftarLaga({
           </p>
         </div>
       ) : tersaring.length === 0 ? (
-        <div className="py-16 text-center">
+        <div className="arandi-empty text-center">
           <p className="text-[17px] font-medium text-ink">Tidak ada laga yang cocok</p>
           <p className="mx-auto mt-2 max-w-md text-sm leading-relaxed text-mid-gray">
             {filter.q
@@ -290,9 +302,9 @@ export default async function DaftarLaga({
           </p>
         </div>
       ) : (
-        <div key={queryJadwal(filter)} className="grup-masuk">
+        <div key={queryJadwal(filter)} className="arandi-fixtures grup-masuk">
           {kelompok.map((k) => (
-            <section key={k.kunci} className="mt-10">
+            <section key={k.kunci} className="arandi-day">
               <h2 className="font-display text-xl font-semibold text-ink">
                 {k.label}
                 <span className="ml-3 text-sm font-normal text-faint">{k.tanggal}</span>
@@ -332,7 +344,7 @@ export default async function DaftarLaga({
         </div>
       )}
 
-      {mode === "jadwal" && <KakiPenyegaran now={now} tz={filter.tz} />}
+      {mode === "jadwal" && <KakiPenyegaran marker={marker} tz={filter.tz} />}
     </div>
   );
 }

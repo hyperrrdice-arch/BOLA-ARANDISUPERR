@@ -24,7 +24,6 @@ import { teksPembanding as formatTeksPembanding } from "./sumber-peluang";
 import { lipatTeks } from "./jadwal";
 import {
   kunciSemantikPilihan,
-  pulihkanDraf,
   type EntriDraf,
 } from "./draf";
 import type { PilihanPraLaga } from "./rekam";
@@ -100,7 +99,7 @@ export function keBuilderPick(p: PilihanPraLaga): BuilderPick {
     // basis terbit: effective → koreksi lab yang dibekukan ("lab"),
     // model → peluang model saat terbit ("model").
     prob: p.published_prob,
-    probBasis: p.probability_basis === "effective" ? "lab" : "model",
+    probBasis: p.probability_basis === "effective" && p.effective_source !== "stated-fallback" ? "lab" : "model",
     basisTerbit: p.probability_basis,
     labelBasis: p.sumber?.label_basis,
     keteranganBasis: p.sumber?.keterangan_basis ?? null,
@@ -171,6 +170,10 @@ export interface HalamanUmpan {
   totalPilihan: number;
   /** Total kelompok laga atas SELURUH hasil terfilter. */
   totalLaga: number;
+  /** Versi hasil terfilter untuk klien yang meminta paginasi berversi. */
+  versi?: string;
+  /** Ganti daftar terakumulasi dengan hasil ini, termasuk bila kosong. */
+  gantiDaftar?: true;
 }
 
 /**
@@ -182,14 +185,19 @@ export function halamanUmpan(
   filter: FilterUmpan,
   offsetLaga: number,
   batasLaga: number = LAGA_PER_HALAMAN,
+  paginasi?: { versiKlien: string; buatVersi: (isi: string) => string },
 ): HalamanUmpan {
   const tersaring = saringUmpan(umpan, filter).map(keBuilderPick);
   const kelompok = kelompokkanPilihan(tersaring);
-  const halaman = kelompok.slice(offsetLaga, offsetLaga + batasLaga);
+  const versi = paginasi?.buatVersi(JSON.stringify(kelompok));
+  const gantiDaftar = paginasi !== undefined && offsetLaga > 0 && versi !== paginasi.versiKlien;
+  const halaman = kelompok.slice(gantiDaftar ? 0 : offsetLaga, offsetLaga + batasLaga);
   return {
     pilihan: halaman.flat(),
     totalPilihan: tersaring.length,
     totalLaga: kelompok.length,
+    ...(versi === undefined ? {} : { versi }),
+    ...(gantiDaftar ? { gantiDaftar: true } : {}),
   };
 }
 
@@ -203,17 +211,40 @@ export function pulihkanDariUmpan(
   entri: EntriDraf[],
   umpan: PilihanPraLaga[],
 ): { pilihan: BuilderPick[]; hilang: number } {
-  const builder = umpan.map(keBuilderPick);
-  const denganKunci = builder.map((p) => ({
-    ...p,
-    kunciSemantik: kunciSemantikPilihan(p.fixtureUid, p.market, p.line, p.selection),
-  }));
-  const { pulih, hilang } = pulihkanDraf(entri, denganKunci);
-  const perKey = new Map(builder.map((p) => [p.key, p]));
+  const perUid = new Map<string, BuilderPick[]>();
+  const perSemantik = new Map<string, BuilderPick[]>();
+  function catat(indeks: Map<string, BuilderPick[]>, kunci: string, pilihan: BuilderPick) {
+    const baris = indeks.get(kunci);
+    if (baris) baris.push(pilihan);
+    else indeks.set(kunci, [pilihan]);
+  }
+  const semantik = (p: BuilderPick) =>
+    kunciSemantikPilihan(p.fixtureUid, p.market, p.line, p.selection);
+  for (const baris of umpan) {
+    const p = keBuilderPick(baris);
+    catat(perUid, p.key, p);
+    catat(perSemantik, semantik(p), p);
+  }
+
   const pilihan: BuilderPick[] = [];
-  for (const p of pulih) {
-    const asli = perKey.get(p.key);
-    if (asli) pilihan.push(asli);
+  const sudah = new Set<string>();
+  let hilang = 0;
+  for (const e of entri) {
+    const kunci = e.kunciSemantik;
+    if (sudah.has(kunci)) continue;
+    const edisi = perSemantik.get(kunci) ?? [];
+    const persis = perUid.get(e.pickUid);
+    const kandidat = persis ?? edisi;
+    const p = kandidat.length === 1 ? kandidat[0] : undefined;
+    // ID yang masih ada wajib menunjuk kejadian yang sama. Fallback
+    // semantik hanya berlaku bila ada satu pilihan dan ID-nya juga unik.
+    if (!p || semantik(p) !== kunci || perUid.get(p.key)?.length !== 1 ||
+        edisi.some((baris) => baris.konflik || baris.prob !== p.prob)) {
+      hilang++;
+      continue;
+    }
+    sudah.add(kunci);
+    pilihan.push(p);
   }
   return { pilihan, hilang };
 }

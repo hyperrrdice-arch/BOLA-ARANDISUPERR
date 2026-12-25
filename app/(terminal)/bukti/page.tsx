@@ -51,6 +51,7 @@ import {
   kelompokkanTabRekam,
   KEADAAN_LABEL,
   parseFilterRekam,
+  queryRekam,
   type BarisRekam,
   type DetailTiket,
   type KelompokLagaRekam,
@@ -236,7 +237,7 @@ const STATUS_KEPUTUSAN_LABEL: Record<KeputusanFix4HariIni["status"], string> = {
   "data-belum-ada": "Data tiket belum tersedia",
 };
 
-function KartuKeputusanFix4({ k }: { k: KeputusanFix4HariIni }) {
+function KartuKeputusanFix4({ k, asal }: { k: KeputusanFix4HariIni; asal: string }) {
   const jamBatas = jamWibOnly(k.batas_penilaian_utc, ZONA_BAKU);
   return (
     <section className="mt-10" aria-label="Keputusan tiket hari ini">
@@ -282,7 +283,7 @@ function KartuKeputusanFix4({ k }: { k: KeputusanFix4HariIni }) {
             {k.pilihan.map((p) => (
               <li key={p.position} className="border-t border-hairline/50 first:border-t-0">
                 <Link
-                  href={p.href_detail}
+                  href={p.href_detail + asal}
                   className="flex min-h-[44px] flex-wrap items-center gap-x-3 gap-y-1 py-2.5"
                 >
                   <span className="min-w-0 flex-1">
@@ -326,7 +327,7 @@ function KartuKeputusanFix4({ k }: { k: KeputusanFix4HariIni }) {
 function alasanPending(b: BarisRekam): string | null {
   if (b.keadaan === "menunggu-jendela") return "Menunggu hasil resmi dari sumber data.";
   if (b.keadaan === "tidak-dapat-dinilai")
-    return "Tidak dapat dinilai — kompetisinya tidak punya feed hasil.";
+    return "Sumber skor regulasi belum tersedia untuk laga ini.";
   if (b.keadaan === "jatuh-tempo") {
     return b.alasan_jatuh_tempo === "konflik"
       ? "Menunggu peninjauan konflik identitas."
@@ -379,7 +380,7 @@ function IsiBarisPilihan({ b, tz }: { b: BarisRekam; tz: string }) {
 }
 
 /** Kelompok satu laga pada tab "Sudah dinilai" (brief §3E.1 + lembar 4). */
-function KelompokDinilai({ k, tz }: { k: KelompokLagaRekam; tz: string }) {
+function KelompokDinilai({ k, tz, asal }: { k: KelompokLagaRekam; tz: string; asal: string }) {
   return (
     <article className="border-t border-hairline/60 py-5 first:border-t-0">
       <p className="text-[13px] text-faint">
@@ -411,7 +412,7 @@ function KelompokDinilai({ k, tz }: { k: KelompokLagaRekam; tz: string }) {
       </ul>
       <p className="mt-1">
         <Link
-          href={`/pertandingan/${k.match_id}`}
+          href={`/pertandingan/${encodeURIComponent(k.match_id)}${asal}`}
           className="text-sm font-medium text-accent-deep hover:text-ink"
         >
           Buka detail pertandingan
@@ -422,11 +423,11 @@ function KelompokDinilai({ k, tz }: { k: KelompokLagaRekam; tz: string }) {
 }
 
 /** Baris mandiri pada tab Menunggu/Batal — nama laga di atas isinya. */
-function BarisMandiri({ b, tz }: { b: BarisRekam; tz: string }) {
+function BarisMandiri({ b, tz, asal }: { b: BarisRekam; tz: string; asal: string }) {
   const alasan = alasanPending(b);
   return (
     <li className="border-t border-hairline/50 py-3 first:border-t-0">
-      <Link href={`/pertandingan/${b.match_id}`} className="text-ink hover:underline">
+      <Link href={`/pertandingan/${encodeURIComponent(b.match_id)}${asal}`} className="text-ink hover:underline">
         {b.home} <span className="text-faint">vs</span> {b.away}
       </Link>
       <span className="block text-[12px] text-faint">
@@ -452,6 +453,19 @@ async function BuktiContent({ searchParams }: { searchParams: Promise<Params> })
   const keputusan = ambilKeputusanFix4HariIni(nowUtc);
   const data: RekamData = ambilRekam(filter, nowUtc);
   const s = data.stats;
+  const jatuhTempo = s.due + s.unresolvable;
+  const tabAwal = params.tab === "menunggu" || params.tab === "batal" ? params.tab : "dinilai";
+  const asalDetail = (status: string) => {
+    const kembali = new URLSearchParams(queryRekam(filter));
+    if (status !== "dinilai") kembali.set("tab", status);
+    const q = new URLSearchParams({ asal: "hasil" });
+    if (tz !== ZONA_BAKU) q.set("tz", tz);
+    if (kembali.size) q.set("kembali", kembali.toString());
+    return `?${q}`;
+  };
+  const dariDinilai = asalDetail("dinilai");
+  const dariMenunggu = asalDetail("menunggu");
+  const dariBatal = asalDetail("batal");
   const ringkasan = kalimatRingkasan(s, data.laga_dinilai_unik);
   const tab = kelompokkanTabRekam(data.baris);
 
@@ -504,7 +518,7 @@ async function BuktiContent({ searchParams }: { searchParams: Promise<Params> })
     ) : (
       <div>
         {grupTampil.map((k) => (
-          <KelompokDinilai key={k.kunci} k={k} tz={tz} />
+          <KelompokDinilai key={k.kunci} k={k} tz={tz} asal={dariDinilai} />
         ))}
         {grupTampil.length < tab.dinilai.length && (
           <p className="mt-4 text-[13px] text-faint">
@@ -530,7 +544,7 @@ async function BuktiContent({ searchParams }: { searchParams: Promise<Params> })
             </h3>
             <ul>
               {tab.menungguLewat.slice(0, MAKS_BARIS).map((b) => (
-                <BarisMandiri key={b.pick_id} b={b} tz={tz} />
+                <BarisMandiri key={b.pick_id} b={b} tz={tz} asal={dariMenunggu} />
               ))}
             </ul>
             {tab.menungguLewat.length > MAKS_BARIS && (
@@ -546,7 +560,7 @@ async function BuktiContent({ searchParams }: { searchParams: Promise<Params> })
             <h3 className="pt-6 font-display text-[17px] font-medium text-ink">Belum mulai</h3>
             <ul>
               {tab.menungguMendatang.slice(0, MAKS_BARIS).map((b) => (
-                <BarisMandiri key={b.pick_id} b={b} tz={tz} />
+                <BarisMandiri key={b.pick_id} b={b} tz={tz} asal={dariMenunggu} />
               ))}
             </ul>
             {tab.menungguMendatang.length > MAKS_BARIS && (
@@ -563,13 +577,12 @@ async function BuktiContent({ searchParams }: { searchParams: Promise<Params> })
               Tidak dapat dinilai
             </h3>
             <p className="mt-2 max-w-2xl text-[13px] leading-relaxed text-faint">
-              Kompetisi pilihan-pilihan ini tidak punya feed hasil — hasilnya tidak akan
-              pernah masuk, jadi pilihan ini tidak dihitung sebagai menunggu dan tidak
-              masuk cakupan penilaian.
+              Sumber skor belum tersedia. Pilihan ini masuk hitungan semua yang jatuh tempo
+              dan dipisahkan dari pilihan yang masih menunggu sumber aktif.
             </p>
             <ul>
               {tab.takDinilai.slice(0, MAKS_BARIS).map((b) => (
-                <BarisMandiri key={b.pick_id} b={b} tz={tz} />
+                <BarisMandiri key={b.pick_id} b={b} tz={tz} asal={dariMenunggu} />
               ))}
             </ul>
             {tab.takDinilai.length > MAKS_BARIS && (
@@ -592,7 +605,7 @@ async function BuktiContent({ searchParams }: { searchParams: Promise<Params> })
       <div>
         <ul>
           {tab.batal.slice(0, MAKS_BARIS).map((b) => (
-            <BarisMandiri key={b.pick_id} b={b} tz={tz} />
+            <BarisMandiri key={b.pick_id} b={b} tz={tz} asal={dariBatal} />
           ))}
         </ul>
         {tab.batal.length > MAKS_BARIS && (
@@ -604,18 +617,18 @@ async function BuktiContent({ searchParams }: { searchParams: Promise<Params> })
     );
 
   return (
-    <div>
-      <header>
+    <div className="arandi-results">
+      <header className="arandi-heading">
         <h1 className="font-display text-[2.5rem] leading-tight font-semibold tracking-[-0.02em] text-ink">
           Rekam hasil
         </h1>
         <p className="mt-2 max-w-2xl text-[15px] leading-relaxed text-mid-gray">
-          Setiap pilihan resmi dicatat sebelum sepak mula dan dinilai dari skor akhir.
-          Ringkasan dan daftar mengikuti periode serta filter yang kamu pilih.
+          Pilihan resmi dinilai dari skor 90 menit. GOAL melengkapi sebagian hasil
+          setelah identitas laga dan skor regulasi terverifikasi.
         </p>
       </header>
 
-      <KartuKeputusanFix4 k={keputusan} />
+      <KartuKeputusanFix4 k={keputusan} asal={asalDetail(tabAwal)} />
 
       {typeof tiketParam === "string" && tiketParam ? (
         detailTiket ? (
@@ -769,21 +782,57 @@ async function BuktiContent({ searchParams }: { searchParams: Promise<Params> })
       {/* ------------------------------------------- ringkasan periode */}
       <section className="mt-12" aria-label="Ringkasan periode">
         <SectionHead label="Ringkasan periode" />
-        <div className="mt-6 flex flex-wrap items-end justify-between gap-x-14 gap-y-4">
-          <p className="max-w-xl font-display text-[32px] leading-tight font-semibold text-ink">
-            {ringkasan.utama}
+        <div className="arandi-report">
+          <div className="arandi-hit-rate">
+            <p>Ketepatan pilihan</p>
+            <p>{ringkasan.utama}</p>
+            {s.hit_ratio !== null && (
+              <div className="arandi-meter" aria-hidden="true">
+                <span style={{ width: `${s.hit_ratio * 100}%` }} />
+              </div>
+            )}
+          </div>
+          <div className="arandi-coverage">
+            <h3>Cakupan penilaian</h3>
+            {jatuhTempo > 0 ? (
+              <>
+                <p>Semua yang jatuh tempo</p>
+                <strong>{int(s.settled)} dari {int(jatuhTempo)} · {pct(s.settled / jatuhTempo)}</strong>
+                <p>Dengan sumber skor</p>
+                <strong>
+                  {s.coverage_ratio !== null
+                    ? `${int(s.settled)} dari ${int(s.due)} · ${pct(s.coverage_ratio)}`
+                    : "Belum ada sumber skor"}
+                </strong>
+              </>
+            ) : (
+              <p>Belum ada pilihan yang jatuh tempo.</p>
+            )}
+          </div>
+        </div>
+        <div className="arandi-breakdown">
+          <p>
+            {int(s.issued)} pilihan terbit · {int(tab.hitungan.menunggu)} menunggu · {int(s.voids)} batal
           </p>
-          {ringkasan.cakupan && (
-            <div>
-              <p className="text-[13px] text-faint">Cakupan penilaian</p>
-              <p className="mt-1 max-w-sm text-[15px] leading-relaxed text-mid-gray">
-                {ringkasan.cakupan}
-              </p>
-            </div>
+          {s.overdue_pending > 0 && (
+            <p>
+              {int(s.overdue_pending)} pilihan jatuh tempo masih menunggu hasil
+              {konflikJatuhTempo > 0
+                ? `, termasuk ${int(konflikJatuhTempo)} dengan konflik identitas`
+                : ""}.
+            </p>
+          )}
+          {s.unresolvable > 0 && (
+            <p>Sumber skor belum tersedia untuk {int(s.unresolvable)} pilihan.</p>
           )}
         </div>
-
-        <div className="mt-6 max-w-2xl space-y-2 text-[15px] leading-relaxed">
+        <details className="arandi-audit">
+          <summary>Dasar penghitungan</summary>
+          <p>
+            Ketepatan memakai pilihan yang sudah dinilai. Cakupan semua pilihan jatuh tempo
+            juga menghitung laga yang belum memiliki sumber skor. Draf pribadi dan pilihan
+            batal dikecualikan dari kedua rasio.
+          </p>
           {s.prob_slice.n > 0 && (
             <p className="text-mid-gray">
               Rata-rata peluang saat terbit {pct(bulatkanTampil(s.prob_slice.avg_published_prob))}{" "}
@@ -794,41 +843,20 @@ async function BuktiContent({ searchParams }: { searchParams: Promise<Params> })
                 : ""}
             </p>
           )}
-          {s.overdue_pending > 0 && (
-            <p className="text-mid-gray">
-              {int(s.overdue_pending)} pilihan sudah jatuh tempo tetapi belum dinilai
-              {konflikJatuhTempo > 0
-                ? ` — ${int(konflikJatuhTempo)} di antaranya menunggu peninjauan konflik identitas`
-                : ""}
-              .
-            </p>
-          )}
-          {s.unresolvable > 0 && (
-            <p className="text-mid-gray">
-              {int(s.unresolvable)} pilihan tidak dapat dinilai — kompetisinya tidak punya
-              feed hasil, jadi hasilnya tidak akan pernah masuk. Pilihan ini tidak dihitung
-              dalam cakupan penilaian di atas.
-            </p>
-          )}
-          <p className="text-[13px] text-faint">
-            {int(s.issued)} pilihan terbit pada periode ini · {int(s.voids)} batal ·{" "}
-            {int(tab.hitungan.menunggu)} menunggu
-            {tab.hitungan.tak_dinilai > 0
-              ? ` · ${int(tab.hitungan.tak_dinilai)} tidak dapat dinilai`
-              : ""}
-          </p>
-        </div>
+        </details>
       </section>
 
       {/* -------------------------------------------------------- tab */}
       <section className="mt-10" aria-label="Daftar pilihan">
         {data.baris.length === 0 ? (
-          <p className="max-w-2xl py-4 text-[15px] leading-relaxed text-mid-gray">
+          <p className="arandi-empty text-center">
             Belum ada pilihan diterbitkan pada rentang ini — ubah periode atau filter untuk
             melihat rekam lain.
           </p>
         ) : (
           <TabRekam
+            key={tabAwal}
+            awal={tabAwal}
             hitungan={tab.hitungan}
             panelDinilai={panelDinilai}
             panelMenunggu={panelMenunggu}
