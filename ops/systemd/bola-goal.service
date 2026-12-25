@@ -1,0 +1,22 @@
+[Unit]
+Description=App Bola GOAL daily results
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=/etc/bola/goal.key
+
+[Service]
+Type=oneshot
+User=bola-stage
+Group=bola-stage
+LoadCredential=goal.key:/etc/bola/goal.key
+ExecStart=/usr/bin/python3 -B /opt/bola-goal/daily.py --home /srv/bola-live/runtime --work /srv/bola-live/goal-data --key-file ${CREDENTIALS_DIRECTORY}/goal.key
+UMask=0077
+Nice=15
+CPUQuota=65%
+MemoryMax=1G
+TimeoutStartSec=75min
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/srv/bola-live/goal-data /srv/bola-live/runtime/live/storage /srv/bola-live/runtime/live/state

@@ -1,0 +1,474 @@
+[
+  {
+    "app": "SC1",
+    "local_country": "Scotland",
+    "local_league": "Scottish Championship",
+    "goal_country": "Scotland",
+    "goal_name": "Championship",
+    "goal_id": "cmr77dwe200j8rx06kdy44jun"
+  },
+  {
+    "app": "SC2",
+    "local_country": "Scotland",
+    "local_league": "Scottish League One",
+    "goal_country": "Scotland",
+    "goal_name": "League One",
+    "goal_id": "cmr77dwe200jbrx06dp4qic7g"
+  },
+  {
+    "app": "SC3",
+    "local_country": "Scotland",
+    "local_league": "Scottish League Two",
+    "goal_country": "Scotland",
+    "goal_name": "League Two",
+    "goal_id": "cmr77dwe200jcrx06uvvpnp9n"
+  },
+  {
+    "app": "sm:1007",
+    "local_country": "India",
+    "local_league": "Indian Super League",
+    "goal_country": "India",
+    "goal_name": "Indian Super League - Isl",
+    "goal_id": "cmr77dvry008arx06q35z3h2m"
+  },
+  {
+    "app": "sm:1034",
+    "local_country": "South Korea",
+    "local_league": "K League 1",
+    "goal_country": "Korea Republic",
+    "goal_name": "K League 1 - Championship Group",
+    "goal_id": "cmr77dvsf008lrx06l2d31exu"
+  },
+  {
+    "app": "sm:1034",
+    "local_country": "South Korea",
+    "local_league": "K League 1",
+    "goal_country": "Korea Republic",
+    "goal_name": "K League 1 - Relegation Group",
+    "goal_id": "cmr77dvsf008lrx06l2d31exu"
+  },
+  {
+    "app": "sm:1073",
+    "local_country": "Vietnam",
+    "local_league": "V-League",
+    "goal_country": "Vietnam",
+    "goal_name": "V.League 1",
+    "goal_id": "cmr77dx4r00qrrx06byb1ounj"
+  },
+  {
+    "app": "sm:1085",
+    "local_country": "Asia",
+    "local_league": "AFC Champions League Elite",
+    "goal_country": "intl",
+    "goal_name": "AFC Champions League Elite - League Phase",
+    "goal_id": "cmr77dvhf0014rx06p9obts02"
+  },
+  {
+    "app": "sm:1088",
+    "local_country": "Asia",
+    "local_league": "AFC Champions League Two",
+    "goal_country": "intl",
+    "goal_name": "AFC Champions League Two - Afc Champions League 2",
+    "goal_id": "cmr77dvhg001grx06jg39pa8x"
+  },
+  {
+    "app": "sm:109",
+    "local_country": "Germany",
+    "local_league": "DFB Pokal",
+    "goal_country": "Germany",
+    "goal_name": "DFB Pokal - 1/8-finals",
+    "goal_id": "cmr77dvgm0003rx06nnbqia6t"
+  },
+  {
+    "app": "sm:1122",
+    "local_country": "South America",
+    "local_league": "Copa Libertadores",
+    "goal_country": "intl",
+    "goal_name": "CONMEBOL Libertadores - Final",
+    "goal_id": "cmr77dvhg0019rx06c0fx6cwh"
+  },
+  {
+    "app": "sm:12",
+    "local_country": "England",
+    "local_league": "League One",
+    "goal_country": "England",
+    "goal_name": "League One",
+    "goal_id": "cmr77dvkr005lrx061tywzotk"
+  },
+  {
+    "app": "sm:1356",
+    "local_country": "Australia",
+    "local_league": "A-League Men",
+    "goal_country": "Australia",
+    "goal_name": "A-League Men - Regular season",
+    "goal_id": "cmr77dvgx000frx0621wwabup"
+  },
+  {
+    "app": "sm:14",
+    "local_country": "England",
+    "local_league": "League Two",
+    "goal_country": "England",
+    "goal_name": "League Two",
+    "goal_id": "cmr77dvkr005mrx06iayzvq2w"
+  },
+  {
+    "app": "sm:17",
+    "local_country": "England",
+    "local_league": "Enterprise National League",
+    "goal_country": "England",
+    "goal_name": "National League",
+    "goal_id": "cmr77dvks005srx0690qr2qya"
+  },
+  {
+    "app": "sm:181",
+    "local_country": "Austria",
+    "local_league": "Admiral Bundesliga",
+    "goal_country": "Austria",
+    "goal_name": "Bundesliga",
+    "goal_id": "cmr77dvjm005brx062i1cpb4k"
+  },
+  {
+    "app": "sm:2",
+    "local_country": "Europe",
+    "local_league": "Champions League",
+    "goal_country": "Europe",
+    "goal_name": "UEFA Champions League - League Phase",
+    "goal_id": "cmr77dw3900f5rx06j05wgzv4"
+  },
+  {
+    "app": "sm:208",
+    "local_country": "Belgium",
+    "local_league": "Pro League",
+    "goal_country": "Belgium",
+    "goal_name": "First Division A",
+    "goal_id": "cmr77dw9g00gvrx06jlglb47m"
+  },
+  {
+    "app": "sm:211",
+    "local_country": "Belgium",
+    "local_league": "Challenger Pro League",
+    "goal_country": "Belgium",
+    "goal_name": "Challenger Pro League",
+    "goal_id": "cmr77dw9g00gwrx06o5ldgzbc"
+  },
+  {
+    "app": "sm:2286",
+    "local_country": "Europe",
+    "local_league": "Europa Conference League",
+    "goal_country": "Europe",
+    "goal_name": "UEFA Conference League - League Phase",
+    "goal_id": "cmr77dw3900f9rx06laad8onf"
+  },
+  {
+    "app": "sm:229",
+    "local_country": "Bulgaria",
+    "local_league": "First League",
+    "goal_country": "Bulgaria",
+    "goal_name": "First League",
+    "goal_id": "cmr77dw9r00h6rx06fol99vnt"
+  },
+  {
+    "app": "sm:262",
+    "local_country": "Czech Republic",
+    "local_league": "Chance Liga",
+    "goal_country": "Czech Republic",
+    "goal_name": "Czech Liga",
+    "goal_id": "cmr77dw9200gmrx06o9tqq555"
+  },
+  {
+    "app": "sm:27",
+    "local_country": "England",
+    "local_league": "Carabao Cup",
+    "goal_country": "England",
+    "goal_name": "League Cup - Quarter-finals",
+    "goal_id": "cmr77dvkr005krx069ypbvs0i"
+  },
+  {
+    "app": "sm:271",
+    "local_country": "Denmark",
+    "local_league": "Superliga",
+    "goal_country": "Denmark",
+    "goal_name": "Superliga",
+    "goal_id": "cmr77dw1z00exrx062x6co26u"
+  },
+  {
+    "app": "sm:274",
+    "local_country": "Denmark",
+    "local_league": "First Division",
+    "goal_country": "Denmark",
+    "goal_name": "1. Division",
+    "goal_id": "cmr77dw1z00eyrx06v34mbz7e"
+  },
+  {
+    "app": "sm:301",
+    "local_country": "France",
+    "local_league": "Ligue 1",
+    "goal_country": "France",
+    "goal_name": "Ligue 1",
+    "goal_id": "cmr77dvqg007crx06q1kaceyo"
+  },
+  {
+    "app": "sm:304",
+    "local_country": "France",
+    "local_league": "Ligue 2",
+    "goal_country": "France",
+    "goal_name": "Ligue 2",
+    "goal_id": "cmr77dvqg007drx06q6y56j5u"
+  },
+  {
+    "app": "sm:325",
+    "local_country": "Greece",
+    "local_league": "Super League",
+    "goal_country": "Greece",
+    "goal_name": "Super League 1",
+    "goal_id": "cmr77dwfb00jmrx06oapyzogf"
+  },
+  {
+    "app": "sm:372",
+    "local_country": "Israel",
+    "local_league": "Ligat ha'Al",
+    "goal_country": "Israel",
+    "goal_name": "Ligat Ha'al",
+    "goal_id": "cmr77dwbc00i0rx06adepi1hb"
+  },
+  {
+    "app": "sm:384",
+    "local_country": "Italy",
+    "local_league": "Serie A",
+    "goal_country": "Italy",
+    "goal_name": "Serie A",
+    "goal_id": "cmr77dvpd006yrx06zig7907g"
+  },
+  {
+    "app": "sm:387",
+    "local_country": "Italy",
+    "local_league": "Serie B",
+    "goal_country": "Italy",
+    "goal_name": "Serie B",
+    "goal_id": "cmr77dvpd006zrx06dmggkel8"
+  },
+  {
+    "app": "sm:390",
+    "local_country": "Italy",
+    "local_league": "Coppa Italia",
+    "goal_country": "Italy",
+    "goal_name": "Coppa Italia - 1/8-finals",
+    "goal_id": "cmr77dvpd006xrx068552obpr"
+  },
+  {
+    "app": "sm:444",
+    "local_country": "Norway",
+    "local_league": "Eliteserien",
+    "goal_country": "Norway",
+    "goal_name": "Eliteserien",
+    "goal_id": "cmr77dvr3007lrx061vsn0yjt"
+  },
+  {
+    "app": "sm:444",
+    "local_country": "Norway",
+    "local_league": "Eliteserien",
+    "goal_country": "Norway",
+    "goal_name": "Eliteserien - Regular season",
+    "goal_id": "cmr77dvr3007lrx061vsn0yjt"
+  },
+  {
+    "app": "sm:45",
+    "local_country": "England",
+    "local_league": "Women's Super League",
+    "goal_country": "England",
+    "goal_name": "Women's Super League",
+    "goal_id": "cmr77dvks0063rx06n8u3iwcm"
+  },
+  {
+    "app": "sm:453",
+    "local_country": "Poland",
+    "local_league": "Ekstraklasa",
+    "goal_country": "Poland",
+    "goal_name": "Ekstraklasa",
+    "goal_id": "cmr77dw8j00gerx06xvshbkow"
+  },
+  {
+    "app": "sm:462",
+    "local_country": "Portugal",
+    "local_league": "Liga Portugal",
+    "goal_country": "Portugal",
+    "goal_name": "Primeira Liga",
+    "goal_id": "cmr77dvun00adrx06xz20yfxe"
+  },
+  {
+    "app": "sm:465",
+    "local_country": "Portugal",
+    "local_league": "Liga Portugal 2",
+    "goal_country": "Portugal",
+    "goal_name": "Segunda Liga",
+    "goal_id": "cmr77dvun00afrx064ci6r3pk"
+  },
+  {
+    "app": "sm:486",
+    "local_country": "Russia",
+    "local_league": "Premier League",
+    "goal_country": "Russia",
+    "goal_name": "Premier League",
+    "goal_id": "cmr77dvua00a4rx061d2jre7p"
+  },
+  {
+    "app": "sm:5",
+    "local_country": "Europe",
+    "local_league": "Europa League",
+    "goal_country": "Europe",
+    "goal_name": "UEFA Europa League - League Phase",
+    "goal_id": "cmr77dw3900f6rx06tuqwft2d"
+  },
+  {
+    "app": "sm:501",
+    "local_country": "Scotland",
+    "local_league": "Premiership",
+    "goal_country": "Scotland",
+    "goal_name": "Premiership",
+    "goal_id": "cmr77dwe100j5rx064jkxo63c"
+  },
+  {
+    "app": "sm:564",
+    "local_country": "Spain",
+    "local_league": "La Liga",
+    "goal_country": "Spain",
+    "goal_name": "La Liga",
+    "goal_id": "cmr77dvnt006nrx063v3w622e"
+  },
+  {
+    "app": "sm:567",
+    "local_country": "Spain",
+    "local_league": "La Liga 2",
+    "goal_country": "Spain",
+    "goal_name": "Segunda División",
+    "goal_id": "cmr77dvnt006orx06io7l06lv"
+  },
+  {
+    "app": "sm:573",
+    "local_country": "Sweden",
+    "local_league": "Allsvenskan",
+    "goal_country": "Sweden",
+    "goal_name": "Allsvenskan - Regular season",
+    "goal_id": "cmr77dvit0052rx06pj7safds"
+  },
+  {
+    "app": "sm:591",
+    "local_country": "Switzerland",
+    "local_league": "Super League",
+    "goal_country": "Switzerland",
+    "goal_name": "Super League",
+    "goal_id": "cmr77dvyx00egrx06pta3wmnc"
+  },
+  {
+    "app": "sm:600",
+    "local_country": "Turkey",
+    "local_league": "Super Lig",
+    "goal_country": "Turkey",
+    "goal_name": "Süper Lig",
+    "goal_id": "cmr77dw0q00eprx06rqew3m48"
+  },
+  {
+    "app": "sm:648",
+    "local_country": "Brazil",
+    "local_league": "Serie A",
+    "goal_country": "Brazil",
+    "goal_name": "Serie A",
+    "goal_id": "cmr77dvww00bfrx061thkr8z4"
+  },
+  {
+    "app": "sm:72",
+    "local_country": "Netherlands",
+    "local_league": "Eredivisie",
+    "goal_country": "Netherlands",
+    "goal_name": "Eredivisie",
+    "goal_id": "cmr77dvrh007vrx0664phtxs5"
+  },
+  {
+    "app": "sm:74",
+    "local_country": "Netherlands",
+    "local_league": "Eerste Divisie",
+    "goal_country": "Netherlands",
+    "goal_name": "Eerste Divisie",
+    "goal_id": "cmr77dvrh007yrx06tn0odxar"
+  },
+  {
+    "app": "sm:78",
+    "local_country": "Netherlands",
+    "local_league": "KNVB Beker",
+    "goal_country": "Netherlands",
+    "goal_name": "KNVB Beker - 1/16-finals",
+    "goal_id": "cmr77dvrh007wrx06i6vrtzaw"
+  },
+  {
+    "app": "sm:8",
+    "local_country": "England",
+    "local_league": "Premier League",
+    "goal_country": "England",
+    "goal_name": "Premier League",
+    "goal_id": "cmr77dvkr005nrx06lp7rvp49"
+  },
+  {
+    "app": "sm:82",
+    "local_country": "Germany",
+    "local_league": "Bundesliga",
+    "goal_country": "Germany",
+    "goal_name": "Bundesliga",
+    "goal_id": "cmr77dvgm0002rx06rt2uqxii"
+  },
+  {
+    "app": "sm:830",
+    "local_country": "Egypt",
+    "local_league": "Premier League",
+    "goal_country": "Egypt",
+    "goal_name": "Premier League",
+    "goal_id": "cmr77dwd000irrx06go0ax033"
+  },
+  {
+    "app": "sm:85",
+    "local_country": "Germany",
+    "local_league": "2. Bundesliga",
+    "goal_country": "Germany",
+    "goal_name": "2. Bundesliga",
+    "goal_id": "cmr77dvgm0001rx060h6ivt4p"
+  },
+  {
+    "app": "sm:9",
+    "local_country": "England",
+    "local_league": "Championship",
+    "goal_country": "England",
+    "goal_name": "Championship",
+    "goal_id": "cmr77dvkr005hrx068xaahpuh"
+  },
+  {
+    "app": "sm:938",
+    "local_country": "Qatar",
+    "local_league": "Stars League",
+    "goal_country": "Qatar",
+    "goal_name": "Stars League",
+    "goal_id": "cmr77dx7600rrrx06n8uedoho"
+  },
+  {
+    "app": "sm:944",
+    "local_country": "Saudi Arabia",
+    "local_league": "Pro League",
+    "goal_country": "Saudi Arabia",
+    "goal_name": "Saudi League",
+    "goal_id": "cmr77dvw600b9rx06euixf818"
+  },
+  {
+    "app": "sm:959",
+    "local_country": "United Arab Emirates",
+    "local_league": "UAE Pro League",
+    "goal_country": "United Arab Emirates",
+    "goal_name": "Pro League",
+    "goal_id": "cmr77dwev00jgrx069vgnwihu"
+  },
+  {
+    "app": "sm:968",
+    "local_country": "Japan",
+    "local_league": "J1 League",
+    "goal_country": "Japan",
+    "goal_name": "J1 League",
+    "goal_id": "cmr77dx7h00rvrx060kholaxg"
+  }
+]

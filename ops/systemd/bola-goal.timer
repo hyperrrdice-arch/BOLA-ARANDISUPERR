@@ -1,0 +1,11 @@
+[Unit]
+Description=GOAL setiap hari setelah reset kuota
+
+[Timer]
+OnCalendar=*-*-* 07:15:00 Asia/Jakarta
+AccuracySec=1min
+Persistent=true
+Unit=bola-goal.service
+
+[Install]
+WantedBy=timers.target
