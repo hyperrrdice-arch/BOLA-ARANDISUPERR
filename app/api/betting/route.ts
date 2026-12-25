@@ -1,14 +1,11 @@
 import { generateText } from "ai";
 import { z } from "zod";
 import { get1xBetMarketsV2, find1xBetMatch, is1xBetConfigured } from "@/lib/1xbet";
-import { nineRouter } from "@/lib/agent/llm";
+import { createNineRouterClient } from "@/lib/agent/llm";
+import { EnvironmentConfigurationError } from "@/lib/llm/models";
 import { checkRateLimit, clientKeyFromReq, tooManyResponse } from "@/lib/rate-limit";
 
 // Klien 9Router tunggal: lihat lib/agent/llm.ts (customFetch non-streaming).
-
-const MODEL_DEFAULT = process.env.NINE_ROUTER_MODEL || "bai/glm-5.3-flash";
-const MODEL_A = process.env.BETTING_MODEL_A || "bai/qwen3.8-27b";
-const MODEL_B = process.env.BETTING_MODEL_B || "bai/deepseek-v4.1-flash";
 
 // Helper regex to extract JSON
 function extractJSON(text: string): unknown {
@@ -139,6 +136,11 @@ export async function POST(req: Request) {
 
     console.log(`[1xBet API] Berhasil mendapatkan ${markets.length} pasar taruhan.`);
 
+    const nineRouter = createNineRouterClient();
+    const MODEL_DEFAULT = process.env.NINE_ROUTER_MODEL || "bai/glm-5.3-flash";
+    const MODEL_A = process.env.BETTING_MODEL_A || "bai/qwen3.8-27b";
+    const MODEL_B = process.env.BETTING_MODEL_B || "bai/deepseek-v4.1-flash";
+
     // 3. Compact representation of the 500+ lines for the LLM prompt
     const compactMarkets = markets.map((m) => ({
       market_id: m.market_id,
@@ -250,6 +252,9 @@ export async function POST(req: Request) {
       },
     });
   } catch (err) {
+    if (err instanceof EnvironmentConfigurationError) {
+      return Response.json({ error: err.message }, { status: 503 });
+    }
     console.error("[api/betting] Server error:", err);
     return Response.json(
       { error: err instanceof Error ? err.message : String(err) },

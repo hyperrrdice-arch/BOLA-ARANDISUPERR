@@ -23,7 +23,7 @@ import {
 } from "@/lib/syndicate-orchestrator";
 import type { VerifiedMatchIntelligence } from "@/lib/stats-validator";
 import {
-  nineRouter,
+  createNineRouterClient,
   callModelWithFallback,
   buildEditorialPrompts,
   extractJSON,
@@ -704,7 +704,7 @@ export async function runPlannerLoop(params: {
   // di callModelWithFallback; tanpa plafon ini, loop bisa menggantung selamanya.
   const loopTimeoutMs = Number(process.env.PLANNER_LOOP_TIMEOUT_MS) || 30 * 60_000;
   const res = await generateText({
-    model: nineRouter.chat(PLANNER.MODEL_PLANNER),
+    model: createNineRouterClient().chat(PLANNER.MODEL_PLANNER),
     system: params.systemPrompt ?? PLANNER_SYSTEM_PROMPT,
     prompt: params.userPrompt,
     tools: params.tools,

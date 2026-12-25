@@ -6,7 +6,7 @@
 #   - web:       `node server.js` (Next.js standalone, port 3101)
 #   - scheduler: Supercronic membaca ops/crontab.docker, menjalankan
 #                job cron produksi via tsx dari image yang sama.
-# Database SQLite TIDAK masuk image: .dockerignore mengecualikan data/*.db*;
+# Database SQLite TIDAK masuk image: .dockerignore mengecualikan data/**/*.db*;
 # seluruh .db hidup di volume ./storage yang di-mount ke /app/storage
 # (DB_DIR=/app/storage, lihat lib/db/paths.ts). data/ di image hanya JSON
 # statis ter-track Git.
@@ -48,6 +48,7 @@ ENV TZ=Asia/Jakarta
 ENV PORT=3101
 ENV HOSTNAME=0.0.0.0
 ENV DB_DIR=/app/storage
+ENV CALIBRATION_INPUT_DIR=/app/evaluation
 ENV NEXT_TELEMETRY_DISABLED=1
 
 # Output standalone web (server.js + node_modules ter-trace untuk web saja).
@@ -56,8 +57,11 @@ COPY --from=builder --chown=node:node /app/.next/static ./.next/static
 # Repo ini tidak memiliki direktori public/ (dicek Fase 2) — baris COPY
 # public/ sengaja ditiadakan; tambahkan bila suatu saat public/ dibuat.
 
-# JSON statis (data/*.db* sudah dikecualikan dari konteks oleh .dockerignore).
+# JSON statis (database dan laporan runtime dikecualikan dari konteks).
 COPY --chown=node:node data/ ./data/
+
+# Bukti evaluasi untuk calibrate-ratings dan fit-global-offsets.
+COPY --chmod=0444 tasks/oos-gate.json tasks/tier-table.json tasks/cup-oos.json ./evaluation/
 
 # Sumber untuk job cron (tsx menjalankan scripts/ + lib/ langsung).
 COPY --chown=node:node scripts/ ./scripts/
@@ -70,8 +74,8 @@ COPY --chown=node:node package.json tsconfig.json ./
 # memakai subset ter-trace-nya sendiri dari direktori yang sama.
 COPY --from=deps --chown=node:node /app/node_modules ./node_modules
 
-# Direktori volume database (di-compose di-mount ./storage dari host).
-RUN mkdir -p /app/storage && chown node:node /app/storage
+# Volume untuk database dan laporan ingest, serta ruang keluaran job lama.
+RUN mkdir -p /app/storage /app/tasks && chown node:node /app/storage /app/tasks
 
 USER node
 EXPOSE 3101

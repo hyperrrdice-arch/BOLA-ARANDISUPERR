@@ -170,6 +170,7 @@ export async function buildGreenSandbox(): Promise<FixtureEnv> {
   });
 
   writeCsv(env, path.join("mmz4281", "2627", "E0.csv"), GREEN_RESULTS_CSV);
+  writeCsv(env, "fixtures.csv", "Div,Date,Time,HomeTeam,AwayTeam\n");
   return env;
 }
 

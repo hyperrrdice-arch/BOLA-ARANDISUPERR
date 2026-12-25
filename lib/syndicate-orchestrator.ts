@@ -99,21 +99,11 @@ export interface SyndicateDebateResult {
   stage_timings?: Record<string, number>;
 }
 
-import { getNineRouterApiKey, getNineRouterBaseUrl, SYNDICATE } from "./llm/models";
+import { getNineRouterConfig, SYNDICATE } from "./llm/models";
 import { VOICE_GUIDE } from "./llm/voice-guide";
 import { FALLBACK_MIN_EDGE, detectFallbackSource, topPositiveEvPick, guardEdgeOf } from "./quant/fallback-guard";
 import { formatHalfMatchupParagraph, type HalfMatchup } from "./quant/half-profile";
 import { formatMomentumMatchupParagraph, type MomentumMatchup } from "./quant/momentum";
-
-const BASE_URL = getNineRouterBaseUrl();
-const API_KEY = getNineRouterApiKey();
-
-const MODEL_DEFAULT = SYNDICATE.MODEL_DEFAULT;
-const MODEL_BULL = SYNDICATE.MODEL_BULL;
-const MODEL_NEUTRAL = SYNDICATE.MODEL_NEUTRAL;
-const MODEL_BEAR = SYNDICATE.MODEL_BEAR;
-const MODEL_JUDGEMENT_1 = SYNDICATE.MODEL_JUDGEMENT_1;
-const MODEL_JUDGEMENT_2 = SYNDICATE.MODEL_JUDGEMENT_2;
 
 /**
  * Anggaran waktu percobaan ulang setelah satu model gagal/timeout.
@@ -136,6 +126,7 @@ export const JUDGE_TIMEOUT_MS = Math.max(5000, Number(process.env.SYNDICATE_JUDG
  * untuk extended thinking models.
  */
 async function call9RouterDirect(
+  { baseURL, apiKey }: ReturnType<typeof getNineRouterConfig>,
   targetModel: string,
   systemPrompt: string,
   userPrompt: string,
@@ -172,11 +163,11 @@ async function call9RouterDirect(
     }
 
     try {
-      const res = await fetch(`${BASE_URL}/chat/completions`, {
+      const res = await fetch(`${baseURL}/chat/completions`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${API_KEY}`,
+          Authorization: `Bearer ${apiKey}`,
         },
         body: JSON.stringify(requestPayload),
         signal: merged,
@@ -605,6 +596,8 @@ export async function orchestrate5AgentSyndicate(params: {
   signal?: AbortSignal;
 }): Promise<SyndicateDebateResult> {
   const { matchSummary, intel, quantPackage, signal } = params;
+  const routerConfig = getNineRouterConfig();
+  const { MODEL_BULL, MODEL_NEUTRAL, MODEL_BEAR, MODEL_JUDGEMENT_1, MODEL_JUDGEMENT_2 } = SYNDICATE;
 
   // Format evaluasi Value Bet (+EV) & Kelly untuk diinjeksi ke prompt LLM
   const valueBetsSummary = Array.isArray(quantPackage?.value_bets) && quantPackage.value_bets.length > 0
@@ -748,6 +741,7 @@ export async function orchestrate5AgentSyndicate(params: {
     timed(
       // 1. Bull Analyst (MODEL_BULL)
       call9RouterDirect(
+        routerConfig,
         MODEL_BULL,
         buildBullSystemPrompt(),
         matchContext,
@@ -759,6 +753,7 @@ export async function orchestrate5AgentSyndicate(params: {
     timed(
       // 2. Neutral Analyst (MODEL_NEUTRAL)
       call9RouterDirect(
+        routerConfig,
         MODEL_NEUTRAL,
         buildNeutralSystemPrompt(),
         matchContext,
@@ -770,6 +765,7 @@ export async function orchestrate5AgentSyndicate(params: {
     timed(
       // 3. Bear Auditor (MODEL_BEAR)
       call9RouterDirect(
+        routerConfig,
         MODEL_BEAR,
         buildBearSystemPrompt(),
         matchContext,
@@ -865,6 +861,7 @@ export async function orchestrate5AgentSyndicate(params: {
 
   // Judgement 1 (MODEL_JUDGEMENT_1) - Chief Quant & CRO Arbiter — jalan DULU.
   const j1Timed = await timed(call9RouterDirect(
+    routerConfig,
     MODEL_JUDGEMENT_1,
     buildJudge1SystemPrompt(),
     debateSummary,
@@ -891,6 +888,7 @@ export async function orchestrate5AgentSyndicate(params: {
   };
   // Judgement 2 (MODEL_JUDGEMENT_2) - Cross-Arbiter — wajib SETUJU/BANTAH eksplisit.
   const j2Timed = await timed(call9RouterDirect(
+    routerConfig,
     MODEL_JUDGEMENT_2,
     buildJudge2SystemPrompt(),
     buildJudge2UserPrompt(debateSummary, j1Snap),

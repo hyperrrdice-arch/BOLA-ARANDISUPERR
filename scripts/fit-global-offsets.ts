@@ -82,8 +82,9 @@ function main(): void {
     [k: string]: unknown;
   };
 
-  const matches = loadFinishedMatches();
-  const teamNames = loadTeamNames();
+  const datasetPath = dbPath("thestats_dataset.db");
+  const matches = loadFinishedMatches(datasetPath);
+  const teamNames = loadTeamNames(datasetPath);
 
   const domesticStoreToCanonical = new Map<string, string>();
   for (const e of canonicals) {
@@ -106,7 +107,8 @@ function main(): void {
 
   // Status per kompetisi dari bukti walk-forward (gerbang pradaftar di
   // backtest-cup-offsets.ts; di sini hanya DITERAPKAN, tidak diubah).
-  const oosPath = path.join(process.cwd(), "tasks", "cup-oos.json");
+  const evaluationDir = process.env.CALIBRATION_INPUT_DIR || path.join(process.cwd(), "tasks");
+  const oosPath = path.join(evaluationDir, "cup-oos.json");
   const oos = fs.existsSync(oosPath)
     ? (JSON.parse(fs.readFileSync(oosPath, "utf8")) as { competitions: Record<string, OosEntry> }).competitions
     : {};
@@ -197,6 +199,7 @@ function main(): void {
   try {
     const candidate = writeCandidateManifest(DATA_DIR, {
       generatedBy: "scripts/fit-global-offsets.ts",
+      datasetDir: path.dirname(datasetPath),
     });
     console.log(
       `Manifest kandidat diperbarui: ${candidate.modelVersion} (${candidate.ratingsHash}).`,
@@ -208,7 +211,7 @@ function main(): void {
   }
 
   // ── 3. league_calibration: baris 17 kompetisi (source='cup-offset') ──
-  const ds = new DatabaseSync(dbPath("thestats_dataset.db"));
+  const ds = new DatabaseSync(datasetPath);
   // Langkah lain di rantai (telemetry) bisa memegang kunci tulis sesaat —
   // tunggu sampai 120 d alih-alih gagal seketika.
   ds.exec("PRAGMA busy_timeout = 120000");
@@ -227,7 +230,7 @@ function main(): void {
     const nStore = (countStmt.get(c.canonicalId) as { n: number }).n;
     const notes = o
       ? `Model offset global graf ${c.graph} (δ liga domestik; ML Poisson atas ${anchorsByGraph.get(c.graph)} jangkar lintas-liga graf). Bukti OOS: ${o.reason}`
-      : `Model offset global graf ${c.graph} — belum ada bukti OOS (tasks/cup-oos.json); uncalibrated sampai walk-forward membuktikannya.`;
+      : `Model offset global graf ${c.graph} — belum ada bukti OOS (cup-oos.json); uncalibrated sampai walk-forward membuktikannya.`;
     ins.run(
       c.canonicalId, entry?.name ?? c.canonicalId, entry?.country ?? null,
       statusFor(c.canonicalId), nStore,

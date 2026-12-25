@@ -34,6 +34,10 @@ const BASE_ENV: Record<string, string> = {
   NINE_ROUTER_API_KEY: "dummy-router",
   NINE_ROUTER_MODEL: "dummy-model",
 };
+const ROUTER_OFF = {
+  NINE_ROUTER_BASE_URL: "",
+  NINE_ROUTER_API_KEY: "",
+};
 const XBET_ENV: Record<string, string> = {
   RAPIDAPI_1XBET_HOST: "fixture.rapidapi.test",
   RAPIDAPI_1XBET_KEY: "dummy-xbet",
@@ -45,6 +49,7 @@ const XBET_OFF: Record<string, string> = {
 
 interface ProbeOut {
   status: number;
+  fetchCount: number;
   cacheHeader: string | null;
   body: unknown;
 }
@@ -191,8 +196,14 @@ if (skenario("b-post-notfound")) {
   suite.check("betting POST laga tak ada di 1xBet: 200 not_found", r?.status === 200 && dig(r?.body, "status") === "not_found");
 }
 if (skenario("b-post-empty")) {
-  const r = runScenario("b-post-empty", XBET_ENV);
+  const r = runScenario("b-post-empty", { ...XBET_ENV, ...ROUTER_OFF });
   suite.check("betting POST pasar kosong: 200 empty", r?.status === 200 && dig(r?.body, "status") === "empty");
+}
+if (skenario("b-post-no-router")) {
+  const r = runScenario("b-post-no-router", { ...XBET_ENV, ...ROUTER_OFF });
+  suite.eq("betting POST tanpa konfigurasi LLM: 503", r?.status, 503);
+  suite.check("betting POST menyebut env yang kurang", String(dig(r?.body, "error")).includes("NINE_ROUTER_BASE_URL"));
+  suite.eq("betting POST hanya meminta pasar 1xBet", r?.fetchCount, 1);
 }
 if (skenario("b-post-llmfail")) {
   const r = runScenario("b-post-llmfail", XBET_ENV);
@@ -205,14 +216,33 @@ if (skenario("b-post-llmfail")) {
 
 // ------------------------------------------------------------------ /api/agent
 if (skenario("a-400")) {
-  const r = runScenario("a-400", {});
+  const r = runScenario("a-400", ROUTER_OFF);
   suite.check("agent tanpa match_id: 400 {error}", r?.status === 400 && typeof dig(r?.body, "error") === "string");
 }
 if (skenario("a-cache")) {
-  const r = runScenario("a-cache", {});
+  const r = runScenario("a-cache", ROUTER_OFF);
   suite.check("agent cache snapshot: 200", r?.status === 200, `status=${r?.status}`);
   suite.eq("agent cache snapshot: header x-analysis-cache hit", r?.cacheHeader, "hit");
   suite.eq("agent cache snapshot: view tersimpan disajikan persis", dig(r?.body, "analisis", "penanda"), "fixture-cache");
+}
+for (const { name, env, expectedVariable } of [
+  { name: "a-no-router-url", env: ROUTER_OFF, expectedVariable: "NINE_ROUTER_BASE_URL" },
+  { name: "a-no-router-key", env: { NINE_ROUTER_API_KEY: "  " }, expectedVariable: "NINE_ROUTER_API_KEY" },
+  { name: "a-invalid-router-url", env: { NINE_ROUTER_BASE_URL: "http://fixture-invalid-url@router.fixture.invalid/v1" }, expectedVariable: "NINE_ROUTER_BASE_URL" },
+  { name: "a-invalid-router-key", env: { NINE_ROUTER_API_KEY: "fixture-invalid-key\nsecret" }, expectedVariable: "NINE_ROUTER_API_KEY" },
+]) {
+  if (!skenario(name)) continue;
+  const r = runScenario(name, env);
+  const message = String(dig(r?.body, "error"));
+  suite.eq(`agent ${name}: 503`, r?.status, 503);
+  suite.check(`agent ${name}: menyebut nama env`, message.includes(expectedVariable));
+  suite.check(`agent ${name}: nilai konfigurasi tidak bocor`, !/router\.fixture\.invalid|dummy-router|fixture-invalid-url|fixture-invalid-key/.test(message));
+  suite.eq(`agent ${name}: tanpa fetch upstream`, r?.fetchCount, 0);
+}
+if (skenario("a-runtime-router")) {
+  const r = runScenario("a-runtime-router", ROUTER_OFF);
+  suite.eq("agent memakai router yang dikonfigurasi setelah impor", r?.fetchCount, 1);
+  suite.check("agent memproses respons planner fixture", Array.isArray(dig(r?.body, "planner_trace", "gaps_remaining")));
 }
 if (skenario("a-fail")) {
   const r = runScenario("a-fail", {});

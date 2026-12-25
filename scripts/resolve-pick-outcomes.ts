@@ -1,6 +1,9 @@
 /**
  * RESOLVE PICK OUTCOMES — isi outcome pick ledger dari skor final LOKAL.
  *
+ * Konflik identitas terbuka pada kandidat skor menahan penilaian, koreksi,
+ * dan void sampai antrean konflik diselesaikan.
+ *
  * Sumber skor REGULASI / 90 menit (semua read-only, tanpa API call),
  * urut prioritas (review K8 butir 3B):
  *  1. Lapisan identitas K1: revisi skor ber-basis 'regulation' yang
@@ -52,6 +55,7 @@ import {
   isPostRegulationStatus,
   linkSiblingsOf,
   loadFixtureLinkGroups,
+  prepareOpenIdentityConflictCheck,
   type FixtureLinkGroup,
 } from "../lib/identity/fixture-resolver";
 import { dbPath } from "../lib/db/paths";
@@ -80,11 +84,13 @@ interface ScoreRow {
  *  - 'pending_score_basis' — laga selesai tetapi hanya hasil sesudah
  *    90 menit (ET/penalti) yang diketahui; skor regulasi belum ada.
  *    Pick TETAP pending: tidak dinilai, tidak divoid.
+ *  - 'pending_identity' — konflik identitas belum selesai; settlement ditahan.
  *  - 'none' — belum ada hasil apa pun yang bisa dipakai.
  */
 type ScoreLookup =
   | { kind: "score"; score: ScoreRow }
   | { kind: "pending_score_basis" }
+  | { kind: "pending_identity" }
   | { kind: "none" };
 
 /**
@@ -183,12 +189,15 @@ function findRegulationScore(
   upcoming: DatabaseSync | null,
   linkGroups: FixtureLinkGroup[],
   matchId: string,
+  hasOpenIdentityConflict: ((matchIds: string[]) => boolean) | null,
 ): ScoreLookup {
   if (!dataset) return { kind: "none" };
+  const ids = candidateIds(dataset, upcoming, linkGroups, matchId);
+  if (hasOpenIdentityConflict?.(ids)) return { kind: "pending_identity" };
   const viaIdentity = identityLookup(dataset, matchId);
   if (viaIdentity) return viaIdentity;
   let sawPostRegulation = false;
-  for (const id of candidateIds(dataset, upcoming, linkGroups, matchId)) {
+  for (const id of ids) {
     const found = rawRowScore(dataset, id);
     if (!found) continue;
     if ("postRegulation" in found) {
@@ -219,11 +228,20 @@ function main(): void {
   let voided = 0;
   let corrected = 0;
   let pendingBasis = 0;
+  let pendingIdentity = 0;
   try {
+    const hasOpenIdentityConflict = dataset && prepareOpenIdentityConflictCheck(dataset);
+    const lookupScore = (matchId: string) =>
+      findRegulationScore(dataset, upcoming, linkGroups, matchId, hasOpenIdentityConflict);
+
     // --- Jalur utama: pick belum ber-outcome.
     const stillOpen: typeof unresolved = [];
     for (const pick of unresolved) {
-      const found = findRegulationScore(dataset, upcoming, linkGroups, pick.match_id);
+      const found = lookupScore(pick.match_id);
+      if (found.kind === "pending_identity") {
+        pendingIdentity++;
+        continue;
+      }
       if (found.kind === "pending_score_basis") {
         // Laga selesai hanya sampai ET/penalti; skor 90 menit belum
         // diketahui. Pick tetap pending dengan penanda basis ini —
@@ -262,7 +280,7 @@ function main(): void {
       )
       .all() as unknown as { id: number; match_id: string; hg: number; ag: number }[];
     for (const row of resolvedRows) {
-      const found = findRegulationScore(dataset, upcoming, linkGroups, row.match_id);
+      const found = lookupScore(row.match_id);
       if (found.kind !== "score") continue;
       if (found.score.home_score !== row.hg || found.score.away_score !== row.ag) {
         recordOutcome(row.id, found.score.home_score, found.score.away_score);
@@ -279,6 +297,7 @@ function main(): void {
   console.log(`corrected: ${corrected}`);
   console.log(`voided: ${voided}`);
   console.log(`pending-score-basis: ${pendingBasis}`);
+  console.log(`pending-identity: ${pendingIdentity}`);
   console.log(`still-unresolved: ${unresolved.length - resolved - voided}`);
 }
 

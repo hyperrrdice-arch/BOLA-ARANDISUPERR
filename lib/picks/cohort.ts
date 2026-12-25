@@ -1,5 +1,4 @@
 import { getPicksDb } from "./ledger";
-import { ensurePublicationSchema } from "./publication";
 import { sidikFeedHasil, statusFeedKompetisi } from "./feed-coverage";
 
 // ============================================================================
@@ -33,7 +32,7 @@ import { sidikFeedHasil, statusFeedKompetisi } from "./feed-coverage";
 //     menghitung keduanya menggandakan satu observasi. Status pick
 //     TIDAK berubah (bukan void), flag tetap tersimpan untuk audit,
 //     dan resolver tetap menilainya seperti biasa — yang berubah
-//     hanya agregasi statistik utama ini.
+//     hanya populasi yang dibaca untuk statistik dan daftar pilihan.
 //
 // Alasan pending jatuh tempo (sumber tak mencakup / konflik identitas)
 // tidak disimpan di ledger; pemanggil yang tahu boleh menyerahkan peta
@@ -113,7 +112,7 @@ interface CohortRow {
 //    SUM(hit, home_goals, away_goals). Koreksi skor TANPA penambahan
 //    baris (baris outcome yang sama ditulis ulang resolver: hit berbalik
 //    dan/atau gol berubah) mengubah tanda tangan → cache gugur dan
-//    statistik dihitung ulang. Jumlah pick termarking `duplicate_of`
+//    statistik dihitung ulang. ID pick termarking `duplicate_of`
 //    ikut ditandatangani (A3): penandaan adalah UPDATE di tempat tanpa
 //    baris baru, jadi tanpa itu cache bisa menyajikan statistik
 //    pra-tanda sesudah populasi cohort berubah. Penambahan/penghapusan baris mengubah
@@ -138,12 +137,60 @@ const BATAS_ENTRI_CACHE = 64;
 
 type DbCohort = ReturnType<typeof getPicksDb>;
 
-function tandaTanganKeadaan(db: DbCohort): string {
+export function pickColumns(db: DbCohort): ReadonlySet<string> {
+  const columns = db.prepare("PRAGMA table_info(picks)").all() as { name: string }[];
+  return new Set(columns.map((column) => column.name));
+}
+
+/** Baris warisan tanpa kolom penanda tetap masuk populasi. */
+export function nonDuplicatePickSql(columns: ReadonlySet<string>, alias = "p"): string {
+  return columns.has("duplicate_of") ? `${alias}.duplicate_of IS NULL` : "1 = 1";
+}
+
+export function whereCohort(
+  columns: ReadonlySet<string>,
+  f: CohortFilter,
+): { sql: string; params: unknown[] } {
+  const where = [nonDuplicatePickSql(columns)];
+  const params: unknown[] = [];
+  if (f.source) {
+    where.push("p.source = ?");
+    params.push(f.source);
+  }
+  if (f.grade) {
+    where.push("p.grade = ?");
+    params.push(f.grade);
+  }
+  if (f.gate_status) {
+    where.push("p.gate_status = ?");
+    params.push(f.gate_status);
+  }
+  if (f.market) {
+    where.push("p.market = ?");
+    params.push(f.market);
+  }
+  if (f.competition_canonical_id) {
+    where.push("p.competition_canonical_id = ?");
+    params.push(f.competition_canonical_id);
+  }
+  if (f.from_utc) {
+    where.push("p.kickoff_utc >= ?");
+    params.push(f.from_utc);
+  }
+  if (f.to_utc) {
+    where.push("p.kickoff_utc <= ?");
+    params.push(f.to_utc);
+  }
+  return { sql: `WHERE ${where.join(" AND ")}`, params };
+}
+
+function tandaTanganKeadaan(db: DbCohort, columns: ReadonlySet<string>): string {
   const r = db
     .prepare(
       `SELECT
          (SELECT COUNT(*) FROM picks) AS n_picks,
-         (SELECT COUNT(*) FROM picks WHERE duplicate_of IS NOT NULL) AS n_dup,
+         (SELECT GROUP_CONCAT(p.id ORDER BY p.id) FROM picks p
+          WHERE NOT (${nonDuplicatePickSql(columns)})) AS dup_ids,
          (SELECT COALESCE(MAX(id), 0) FROM picks) AS max_pick,
          (SELECT COUNT(*) FROM pick_voids) AS n_voids,
          (SELECT COUNT(*) FROM pick_outcomes) AS n_out,
@@ -153,7 +200,7 @@ function tandaTanganKeadaan(db: DbCohort): string {
     )
     .get() as unknown as {
     n_picks: number;
-    n_dup: number;
+    dup_ids: string | null;
     max_pick: number;
     n_voids: number;
     n_out: number;
@@ -161,7 +208,7 @@ function tandaTanganKeadaan(db: DbCohort): string {
     sum_hg: number;
     sum_ag: number;
   };
-  return [r.n_picks, r.n_dup, r.max_pick, r.n_voids, r.n_out, r.sum_hit, r.sum_hg, r.sum_ag].join("|");
+  return [r.n_picks, r.dup_ids, r.max_pick, r.n_voids, r.n_out, r.sum_hit, r.sum_hg, r.sum_ag].join("|");
 }
 
 /** Sidik peta alasan pending (bagian dari kunci cache; FNV-1a atas entri terurut). */
@@ -201,16 +248,16 @@ export function cohortStats(opts: {
   pending_reasons?: Map<number, string>;
 }): CohortStats {
   const db = getPicksDb();
-  ensurePublicationSchema(db);
+  const columns = pickColumns(db);
   const f = opts.filter ?? {};
   const nowMs = Date.parse(opts.now_utc);
   const kunci = kunciCacheCohort(f, opts.pending_reasons);
-  const sig = tandaTanganKeadaan(db);
+  const sig = tandaTanganKeadaan(db, columns);
   const entri = cacheCohort.get(kunci);
   if (entri && entri.sig === sig && Number.isFinite(nowMs) && nowMs < entri.validUntilMs) {
     return { ...entri.stats, filter: f };
   }
-  const { stats, validUntilMs } = hitungCohort(db, opts);
+  const { stats, validUntilMs } = hitungCohort(db, columns, opts);
   if (cacheCohort.size >= BATAS_ENTRI_CACHE) {
     const tertua = cacheCohort.keys().next().value;
     if (tertua !== undefined) cacheCohort.delete(tertua);
@@ -221,6 +268,7 @@ export function cohortStats(opts: {
 
 function hitungCohort(
   db: DbCohort,
+  columns: ReadonlySet<string>,
   opts: {
     now_utc: string;
     filter?: CohortFilter;
@@ -228,40 +276,8 @@ function hitungCohort(
   },
 ): { stats: CohortStats; validUntilMs: number } {
   const f = opts.filter ?? {};
-  // Basis populasi (keputusan pemilik A3): pick termarking
-  // `duplicate_of` keluar dari SEMUA hitungan cohort — predikat ini
-  // mengalir ke kueri issued/voids/agregat/pending di bawah. Kolomnya
-  // dijamin ada: cohortStats memanggil ensurePublicationSchema dulu.
-  const where: string[] = ["p.duplicate_of IS NULL"];
-  const params: unknown[] = [];
-  if (f.source) {
-    where.push("p.source = ?");
-    params.push(f.source);
-  }
-  if (f.grade) {
-    where.push("p.grade = ?");
-    params.push(f.grade);
-  }
-  if (f.gate_status) {
-    where.push("p.gate_status = ?");
-    params.push(f.gate_status);
-  }
-  if (f.market) {
-    where.push("p.market = ?");
-    params.push(f.market);
-  }
-  if (f.competition_canonical_id) {
-    where.push("p.competition_canonical_id = ?");
-    params.push(f.competition_canonical_id);
-  }
-  if (f.from_utc) {
-    where.push("p.kickoff_utc >= ?");
-    params.push(f.from_utc);
-  }
-  if (f.to_utc) {
-    where.push("p.kickoff_utc <= ?");
-    params.push(f.to_utc);
-  }
+  const { sql, params } = whereCohort(columns, f);
+  const publishedProb = columns.has("published_prob") ? "p.published_prob" : "NULL";
   // Agregasi di SQL (Fix-6 butir 6): versi lama mengambil SELURUH baris
   // cohort (170 ribu pada data produksi) lalu mengagregasi di JS —
   // terukur median 343 ms. Semantik tidak berubah: void keluar dari
@@ -270,16 +286,15 @@ function hitungCohort(
   // jam untuk baris pending tetap di JS (aturan Date.parse + peta
   // alasan per id tidak bisa dinyatakan setara di SQL), tetapi hanya
   // atas baris yang benar-benar pending — ribuan, bukan ratusan ribu.
-  const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : "";
   const issued = (
-    db.prepare(`SELECT COUNT(*) AS n FROM picks p ${whereSql}`).get(
+    db.prepare(`SELECT COUNT(*) AS n FROM picks p ${sql}`).get(
       ...(params as never[]),
     ) as unknown as { n: number }
   ).n;
   const voids = (
     db
       .prepare(
-        `SELECT COUNT(*) AS n FROM picks p JOIN pick_voids v ON v.pick_id = p.id ${whereSql}`,
+        `SELECT COUNT(*) AS n FROM picks p JOIN pick_voids v ON v.pick_id = p.id ${sql}`,
       )
       .get(...(params as never[])) as unknown as { n: number }
   ).n;
@@ -289,13 +304,13 @@ function hitungCohort(
          COUNT(*) AS settled,
          COALESCE(SUM(CASE WHEN o.hit = 1 THEN 1 ELSE 0 END), 0) AS hits,
          COALESCE(SUM(CASE WHEN o.hit <> 1 THEN 1 ELSE 0 END), 0) AS misses,
-         COALESCE(SUM(CASE WHEN p.published_prob IS NOT NULL THEN 1 ELSE 0 END), 0) AS slice_n,
-         COALESCE(SUM(CASE WHEN p.published_prob IS NOT NULL THEN p.published_prob ELSE 0 END), 0) AS slice_prob_sum,
-         COALESCE(SUM(CASE WHEN p.published_prob IS NOT NULL THEN o.hit ELSE 0 END), 0) AS slice_hit_sum,
-         COALESCE(SUM(CASE WHEN p.published_prob IS NULL THEN 1 ELSE 0 END), 0) AS legacy_only
+         COALESCE(SUM(CASE WHEN ${publishedProb} IS NOT NULL THEN 1 ELSE 0 END), 0) AS slice_n,
+         COALESCE(SUM(CASE WHEN ${publishedProb} IS NOT NULL THEN ${publishedProb} ELSE 0 END), 0) AS slice_prob_sum,
+         COALESCE(SUM(CASE WHEN ${publishedProb} IS NOT NULL THEN o.hit ELSE 0 END), 0) AS slice_hit_sum,
+         COALESCE(SUM(CASE WHEN ${publishedProb} IS NULL THEN 1 ELSE 0 END), 0) AS legacy_only
        FROM pick_outcomes o
        JOIN picks p ON p.id = o.pick_id
-       ${where.length ? `WHERE ${where.join(" AND ")} AND` : "WHERE"}
+       ${sql} AND
          NOT EXISTS (SELECT 1 FROM pick_voids v WHERE v.pick_id = p.id)`,
     )
     .get(...(params as never[])) as unknown as {
@@ -314,7 +329,7 @@ function hitungCohort(
        FROM picks p
        LEFT JOIN pick_outcomes o ON o.pick_id = p.id
        LEFT JOIN pick_voids v ON v.pick_id = p.id
-       ${where.length ? `WHERE ${where.join(" AND ")} AND` : "WHERE"} v.pick_id IS NULL AND o.hit IS NULL`,
+       ${sql} AND v.pick_id IS NULL AND o.hit IS NULL`,
     )
     .all(...(params as never[])) as unknown as (Pick<
     CohortRow,

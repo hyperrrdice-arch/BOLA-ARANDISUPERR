@@ -1,10 +1,7 @@
 /**
  * Sumber tunggal nama model 9Router.
  *
- * Settlement awal: hanya memindahkan lokasi definisi nama model, TIDAK mengubah
- * nilai default yang berlaku. Default per jalur sengaja dipisah (SYNDICATE vs
- * AGENT_ROUTE) karena kedua jalur hidup berdampingan dan salah satunya berjalan
- * nino-performa; menyeragamkannya akan mengubah model yang dipilih secara diam-diam.
+ * Override env dibaca saat model digunakan.
  *
  * Model Bull & Neutral di SYNDICATE memakai nilai hasil keputusan pemilik:
  *   MODEL_BULL    = ag/gemini-3.8-flash-high
@@ -18,12 +15,24 @@ function envModel(namaEnv: string, defaultValue: string): string {
 
 /** Default yang dipakai `lib/syndicate-orchestrator.ts` (jalur debat 5-agent). */
 export const SYNDICATE = {
-  MODEL_DEFAULT: envModel("NINE_ROUTER_MODEL", "bai/glm-5.3-flash"),
-  MODEL_BULL: envModel("MODEL_BULL", "ag/gemini-3.8-flash-high"),
-  MODEL_NEUTRAL: envModel("MODEL_NEUTRAL", "bai/glm-5.3-flash"),
-  MODEL_BEAR: envModel("MODEL_BEAR", "bai/deepseek-v4.1-flash"),
-  MODEL_JUDGEMENT_1: envModel("MODEL_JUDGEMENT_1", "ag/gemini-3.8-flash-high"),
-  MODEL_JUDGEMENT_2: envModel("MODEL_JUDGEMENT_2", "bai/qwen3.8-flash"),
+  get MODEL_DEFAULT() {
+    return envModel("NINE_ROUTER_MODEL", "bai/glm-5.3-flash");
+  },
+  get MODEL_BULL() {
+    return envModel("MODEL_BULL", "ag/gemini-3.8-flash-high");
+  },
+  get MODEL_NEUTRAL() {
+    return envModel("MODEL_NEUTRAL", "bai/glm-5.3-flash");
+  },
+  get MODEL_BEAR() {
+    return envModel("MODEL_BEAR", "bai/deepseek-v4.1-flash");
+  },
+  get MODEL_JUDGEMENT_1() {
+    return envModel("MODEL_JUDGEMENT_1", "ag/gemini-3.8-flash-high");
+  },
+  get MODEL_JUDGEMENT_2() {
+    return envModel("MODEL_JUDGEMENT_2", "bai/qwen3.8-flash");
+  },
 } as const;
 
 /**
@@ -32,18 +41,26 @@ export const SYNDICATE = {
  * sejak route dijadikan shell planner loop).
  */
 export const EDITORIAL = {
-  MODEL_DEFAULT: envModel("NINE_ROUTER_MODEL", "ag/gemini-3.8-flash"),
+  get MODEL_DEFAULT() {
+    return envModel("NINE_ROUTER_MODEL", "ag/gemini-3.8-flash");
+  },
 } as const;
 
 /** Default yang dipakai `lib/stats-fetcher-agent.ts` (pemilih endpoint). */
 export const STATS_FETCHER = {
-  MODEL_DISPATCHER: envModel("MODEL_FETCHER_DISPATCHER", "bai/qwen3.8-27b"),
+  get MODEL_DISPATCHER() {
+    return envModel("MODEL_FETCHER_DISPATCHER", "bai/qwen3.8-27b");
+  },
 } as const;
 
 /** Default yang dipakai `lib/agent/planner.ts` (planner agent loop). */
 export const PLANNER = {
-  MODEL_PLANNER: envModel("MODEL_PLANNER", "bai/mimo-v2.6-pro"),
+  get MODEL_PLANNER() {
+    return envModel("MODEL_PLANNER", "bai/mimo-v2.6-pro");
+  },
 } as const;
+
+export class EnvironmentConfigurationError extends Error {}
 
 /**
  * Kredensial wajib dari environment.
@@ -55,7 +72,7 @@ export const PLANNER = {
 export function requireEnv(namaEnv: string): string {
   const nilai = process.env[namaEnv];
   if (!nilai || nilai.trim().length === 0) {
-    throw new Error(
+    throw new EnvironmentConfigurationError(
       `[Konfigurasi] Environment variable '${namaEnv}' belum diisi. ` +
         `Isi di .env.local (lihat .env.example).`
     );
@@ -63,15 +80,26 @@ export function requireEnv(namaEnv: string): string {
   return nilai.trim();
 }
 
-/**
- * Kunci API 9Router. Dibuat lazy (getter) supaya hanya modul yang benar-benar
- * memakai kredensial yang harus punya env terisi. Modul `models.ts` tetap bisa
- * di-import untuk menguji nama model tanpa env lengkap.
- */
-export function getNineRouterApiKey(): string {
-  return requireEnv("NINE_ROUTER_API_KEY");
-}
+/** Konfigurasi bersama untuk klien SDK dan fetch langsung. */
+export function getNineRouterConfig(): { baseURL: string; apiKey: string } {
+  const baseURL = requireEnv("NINE_ROUTER_BASE_URL");
+  const url = URL.parse(baseURL);
+  if (
+    !url ||
+    (url.protocol !== "http:" && url.protocol !== "https:") ||
+    url.username || url.password || url.search || url.hash
+  ) {
+    throw new EnvironmentConfigurationError(
+      "[Konfigurasi] NINE_ROUTER_BASE_URL harus berupa URL dasar HTTP atau HTTPS tanpa kredensial, query, atau fragmen."
+    );
+  }
 
-export function getNineRouterBaseUrl(): string {
-  return requireEnv("NINE_ROUTER_BASE_URL");
+  const apiKey = requireEnv("NINE_ROUTER_API_KEY");
+  if (!/^[\x21-\x7E]+$/.test(apiKey)) {
+    throw new EnvironmentConfigurationError(
+      "[Konfigurasi] NINE_ROUTER_API_KEY harus berupa token ASCII tanpa spasi."
+    );
+  }
+
+  return { baseURL: url.href.replace(/\/+$/, ""), apiKey };
 }

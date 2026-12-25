@@ -23,7 +23,7 @@
  * league_calibration). Penyajian runtime ada di lib/quant/global-offsets.ts.
  */
 import { DatabaseSync } from "node:sqlite";
-import path from "node:path";
+import { dbPath } from "../db/paths";
 import { normalizeTeamName } from "./team-normalizer";
 import { normalizeLeagueCountry, type CanonicalLeague } from "./league-identity";
 import { calculateDixonColes } from "./dixon-coles";
@@ -148,8 +148,8 @@ export interface StoreMatch {
   away_score: number;
 }
 
-export function loadFinishedMatches(dbPath?: string): StoreMatch[] {
-  const db = new DatabaseSync(dbPath ?? path.join(process.cwd(), "data", "thestats_dataset.db"), { readOnly: true });
+export function loadFinishedMatches(datasetPath = dbPath("thestats_dataset.db")): StoreMatch[] {
+  const db = new DatabaseSync(datasetPath, { readOnly: true });
   const rows = db
     .prepare(
       `SELECT competition_id, season, utc_date, home_team_id, away_team_id, home_score, away_score
@@ -160,8 +160,8 @@ export function loadFinishedMatches(dbPath?: string): StoreMatch[] {
   return rows;
 }
 
-export function loadTeamNames(dbPath?: string): Map<string, string> {
-  const db = new DatabaseSync(dbPath ?? path.join(process.cwd(), "data", "thestats_dataset.db"), { readOnly: true });
+export function loadTeamNames(datasetPath = dbPath("thestats_dataset.db")): Map<string, string> {
+  const db = new DatabaseSync(datasetPath, { readOnly: true });
   const rows = db.prepare("SELECT team_id, name FROM teams").all() as unknown as { team_id: string; name: string }[];
   db.close();
   return new Map(rows.map((r) => [r.team_id, r.name]));

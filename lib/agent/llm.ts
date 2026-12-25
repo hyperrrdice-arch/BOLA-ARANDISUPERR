@@ -3,7 +3,7 @@ import { createOpenAI } from "@ai-sdk/openai";
 import { VOICE_GUIDE } from "@/lib/llm/voice-guide";
 import type { VerifiedMatchIntelligence } from "@/lib/stats-validator";
 import type { calculateDixonColes } from "@/lib/quant";
-import { EDITORIAL } from "@/lib/llm/models";
+import { EDITORIAL, getNineRouterConfig } from "@/lib/llm/models";
 
 /**
  * Infra LLM 9Router untuk jalur analisis editorial + planner.
@@ -25,13 +25,9 @@ const customFetch = async (url: RequestInfo | URL, init?: RequestInit) => {
   return fetch(url, init);
 };
 
-export const nineRouter = createOpenAI({
-  baseURL: process.env.NINE_ROUTER_BASE_URL || "http://localhost:20128/v1",
-  apiKey: process.env.NINE_ROUTER_API_KEY || "9router-local",
-  fetch: customFetch,
-});
-
-export const MODEL_DEFAULT = EDITORIAL.MODEL_DEFAULT;
+export function createNineRouterClient() {
+  return createOpenAI({ ...getNineRouterConfig(), fetch: customFetch });
+}
 
 // Batas tunggu per percobaan model: editorial ikut tier judge 120s (R1). Tanpa ini,
 // klien yang hold koneksi bisa menggantungkan run planner/editorial tanpa batas.
@@ -51,6 +47,9 @@ export async function callModelWithFallback(
   userPrompt: string,
   signal?: AbortSignal
 ) {
+  const nineRouter = createNineRouterClient();
+  const fallbackModel = EDITORIAL.MODEL_DEFAULT;
+
   try {
     if (process.env.PIPELINE_DEBUG) {
       console.log(`[9Router] Menjalankan target model: ${targetModel}...`);
@@ -67,17 +66,17 @@ export async function callModelWithFallback(
     if (signal?.aborted) {
       throw primaryErr instanceof Error ? primaryErr : new Error(String(primaryErr));
     }
-    console.warn(`[9Router] Model ${targetModel} gagal, beralih ke fallback ${MODEL_DEFAULT}:`, primaryErr);
+    console.warn(`[9Router] Model ${targetModel} gagal, beralih ke fallback ${fallbackModel}:`, primaryErr);
     try {
       const res = await generateText({
-        model: nineRouter.chat(MODEL_DEFAULT),
+        model: nineRouter.chat(fallbackModel),
         system: systemPrompt,
         prompt: userPrompt,
         abortSignal: withModelTimeout(signal),
       });
-      return { text: res.text, modelUsed: `${targetModel} (fallback: ${MODEL_DEFAULT})` };
+      return { text: res.text, modelUsed: `${targetModel} (fallback: ${fallbackModel})` };
     } catch (fallbackErr) {
-      throw new Error(`Gagal memanggil model ${targetModel} & fallback ${MODEL_DEFAULT}: ${fallbackErr}`);
+      throw new Error(`Gagal memanggil model ${targetModel} & fallback ${fallbackModel}: ${fallbackErr}`);
     }
   }
 }

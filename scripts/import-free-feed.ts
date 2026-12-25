@@ -26,7 +26,7 @@
  * teams-nya, untuk FIXTURE tidak; baris fd_ baru terdaftar otomatis ke
  * registry pada build berikutnya (build-team-canonical di rantai
  * refresh). Semua yang tak ter-resolve masuk laporan
- * tasks/free-import-unmatched.json — tidak ada tebakan fuzzy di luar itu.
+ * <DB_DIR>/reports/free-import-unmatched.json — tidak ada tebakan fuzzy di luar itu.
  *
  * Idempoten: re-run memasukkan 0 baris baru di semua tabel.
  *
@@ -72,7 +72,7 @@ import {
   recordIngestAttempt,
   recordSuccessfulIngest,
 } from "../lib/feeds/ingest-freshness";
-import { dbPath } from "../lib/db/paths";
+import { dbDir, dbPath } from "../lib/db/paths";
 
 const args = process.argv.slice(2);
 const argVal = (k: string): string | null => {
@@ -146,6 +146,26 @@ async function main() {
     ensureIngestSchema(ds);
     recordIngestAttempt(ds, INGEST_SOURCE_FOOTBALL_DATA, nowIso);
   }
+
+  // Periksa semua sumber yang diminta sebelum mulai menulis hasil atau fixture.
+  // CSV dengan header sah boleh kosong, misalnya sebelum musim dimulai.
+  const seasonRows = new Map<string, FdRawRow[]>();
+  if (DO_RESULTS || DO_ODDS) {
+    for (const div of DIVS) {
+      const rows = await fetchSeasonCsv(div, SEASON_CODE);
+      if (rows === null) throw new Error(`Sumber wajib ${div}.csv musim ${SEASON_CODE} tidak ditemukan.`);
+      if (rows.length > 0 && !rows.some((row) => row.Div?.toUpperCase() === div && toResultRow(row))) {
+        throw new Error(`Sumber ${div}.csv musim ${SEASON_CODE} tidak memuat hasil valid.`);
+      }
+      seasonRows.set(div, rows);
+    }
+  }
+  const fixtureRows = DO_FIXTURES || DO_ODDS ? await fetchFixturesCsv() : null;
+  if (fixtureRows?.length && !fixtureRows.some(toFixtureRow)) {
+    throw new Error("Sumber fixtures.csv tidak memuat jadwal valid.");
+  }
+  const reportDir = path.join(dbDir(), "reports");
+  if (!DRY_RUN) fs.mkdirSync(reportDir, { recursive: true });
 
   // --- Peta resolusi tim: nama ternormalisasi → team_id yang ada.
   const teamRows = ds.prepare("SELECT team_id, name FROM teams").all() as unknown as {
@@ -434,7 +454,7 @@ async function main() {
 
   // ================= HASIL + ODDS CLOSING =================
   if (DO_RESULTS || DO_ODDS) {
-    for (const div of DIVS) {
+    for (const [div, rawRows] of seasonRows) {
       const sum: DivSummary = {
         div,
         rows_parsed: 0,
@@ -448,12 +468,6 @@ async function main() {
         closing_pinnacle_preferred: 0,
         rows_without_closing_odds: 0,
       };
-      const rawRows = await fetchSeasonCsv(div, SEASON_CODE);
-      if (rawRows === null) {
-        console.log(`[${div}] file musim tidak ditemukan (404) — dilewati.`);
-        summaries.push(sum);
-        continue;
-      }
       const canonical = getCanonicalBySourceId(div);
       const country = canonical?.country ?? FD_DIVISIONS.find((d) => d.code === div)?.country ?? null;
 
@@ -605,11 +619,10 @@ async function main() {
 
   // ================= FIXTURE + ODDS PRA-LAGA =================
   const fixtureSummary = { parsed: 0, inserted: 0, bridged: 0, already: 0, outOfScope: 0, invalid: 0 };
-  if (DO_FIXTURES || DO_ODDS) {
-    const rawRows = await fetchFixturesCsv();
+  if (fixtureRows) {
     if (!DRY_RUN) up.prepare("BEGIN").run();
     try {
-      for (const raw of rawRows) {
+      for (const raw of fixtureRows) {
         const div = (raw["Div"] ?? "").toUpperCase();
         if (!DIVS.includes(div)) {
           fixtureSummary.outOfScope++;
@@ -706,12 +719,12 @@ async function main() {
     console.log(`  - ${u.csv_name} → ${u.team_id} [${u.div}/${u.context}${u.team_row_created ? ", teams row dibuat" : ""}]`);
   }
   if (!DRY_RUN) {
-    const reportPath = path.join(process.cwd(), "tasks", "free-import-unmatched.json");
+    const reportPath = path.join(reportDir, "free-import-unmatched.json");
     fs.writeFileSync(
       reportPath,
       JSON.stringify({ generated_at: nowIso, season: SEASON_CODE, count: unmatched.length, teams: unmatched }, null, 2),
     );
-    console.log(`Laporan unmatched tertulis: tasks/free-import-unmatched.json`);
+    console.log(`Laporan unmatched tertulis: ${reportPath}`);
   }
 
   console.log("TALLY " + JSON.stringify({ ...totals, unmatched_teams: unmatched.length, per_division: summaries, fixtures: fixtureSummary }));

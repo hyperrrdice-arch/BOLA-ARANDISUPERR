@@ -28,7 +28,15 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { dbPath } from "../db/paths";
-import { cohortStats, SETTLEMENT_WINDOW_MS, type CohortFilter, type CohortStats } from "../picks/cohort";
+import {
+  cohortStats,
+  nonDuplicatePickSql,
+  pickColumns,
+  SETTLEMENT_WINDOW_MS,
+  whereCohort,
+  type CohortFilter,
+  type CohortStats,
+} from "../picks/cohort";
 import { statusFeedKompetisi } from "../picks/feed-coverage";
 import { UNRECORDED_PROB_LABEL } from "../picks/publication";
 import {
@@ -474,22 +482,6 @@ interface RekamRowDb {
   voided: number | null;
 }
 
-function whereCohort(c: CohortFilter): { sql: string; params: unknown[] } {
-  const where: string[] = [];
-  const params: unknown[] = [];
-  if (c.source) { where.push("p.source = ?"); params.push(c.source); }
-  if (c.grade) { where.push("p.grade = ?"); params.push(c.grade); }
-  if (c.gate_status) { where.push("p.gate_status = ?"); params.push(c.gate_status); }
-  if (c.market) { where.push("p.market = ?"); params.push(c.market); }
-  if (c.competition_canonical_id) {
-    where.push("p.competition_canonical_id = ?");
-    params.push(c.competition_canonical_id);
-  }
-  if (c.from_utc) { where.push("p.kickoff_utc >= ?"); params.push(c.from_utc); }
-  if (c.to_utc) { where.push("p.kickoff_utc <= ?"); params.push(c.to_utc); }
-  return { sql: where.length ? `WHERE ${where.join(" AND ")}` : "", params };
-}
-
 export interface RekamData {
   filter: FilterRekam;
   cohort: CohortFilter;
@@ -522,8 +514,9 @@ export function ambilRekam(f: FilterRekam, nowUtc: string): RekamData {
   let opsiPasar: string[] = [];
   let stats: CohortStats;
   if (d) {
-    const { sql, params } = whereCohort(cohort);
-    const punyaUid = kolomAda(d, "picks", "pick_uid");
+    const columns = pickColumns(d);
+    const { sql, params } = whereCohort(columns, cohort);
+    const punyaUid = columns.has("pick_uid");
     rows = d
       .prepare(
         `SELECT p.id, p.match_id, ${punyaUid ? "p.fixture_uid" : "NULL AS fixture_uid"},
@@ -564,8 +557,9 @@ export function ambilRekam(f: FilterRekam, nowUtc: string): RekamData {
     try {
       const ligaRows = d
         .prepare(
-          `SELECT DISTINCT competition_canonical_id AS id FROM picks
+          `SELECT DISTINCT competition_canonical_id AS id FROM picks p
            WHERE source = ? AND competition_canonical_id IS NOT NULL
+             AND ${nonDuplicatePickSql(columns)}
            ORDER BY competition_canonical_id`,
         )
         .all(SERI_PRODUKSI) as { id: string }[];
@@ -574,7 +568,8 @@ export function ambilRekam(f: FilterRekam, nowUtc: string): RekamData {
       opsiPasar = (
         d
           .prepare(
-            `SELECT DISTINCT market FROM picks WHERE source = ? ORDER BY market`,
+            `SELECT DISTINCT market FROM picks p
+             WHERE source = ? AND ${nonDuplicatePickSql(columns)} ORDER BY market`,
           )
           .all(SERI_PRODUKSI) as { market: string }[]
       )
@@ -716,8 +711,8 @@ export function ambilRingkasanRekam(
     };
   }
 
-  const { sql, params } = whereCohort(cohort);
-  const sambung = sql ? "AND" : "WHERE";
+  const columns = pickColumns(d);
+  const { sql, params } = whereCohort(columns, cohort);
 
   // Peta alasan pending — himpunan yang sama dengan yang dibangun
   // ambilRekam: baris tanpa outcome (hit NULL) dan tidak void yang
@@ -729,7 +724,7 @@ export function ambilRingkasanRekam(
        LEFT JOIN pick_outcomes o ON o.pick_id = p.id
        LEFT JOIN pick_voids v ON v.pick_id = p.id
        ${sql}
-       ${sambung} o.hit IS NULL AND v.pick_id IS NULL`,
+       AND o.hit IS NULL AND v.pick_id IS NULL`,
     )
     .all(...(params as never[])) as unknown as {
     id: number;
@@ -752,13 +747,13 @@ export function ambilRingkasanRekam(
   // (±195 ms terukur); bentuk ini menyapu cohort lewat indeks source
   // dan memeriksa outcome/void per baris via kunci primer (±13 ms),
   // dengan himpunan baris yang persis sama untuk keperluan Set kunci.
-  const punyaUid = kolomAda(d, "picks", "pick_uid");
+  const punyaUid = columns.has("pick_uid");
   const barisDinilai = d
     .prepare(
       `SELECT p.match_id, ${punyaUid ? "p.fixture_uid" : "NULL AS fixture_uid"}
        FROM picks p
        ${sql}
-       ${sambung} EXISTS (SELECT 1 FROM pick_outcomes o
+       AND EXISTS (SELECT 1 FROM pick_outcomes o
                           WHERE o.pick_id = p.id AND o.hit IN (0, 1))
          AND NOT EXISTS (SELECT 1 FROM pick_voids v WHERE v.pick_id = p.id)`,
     )
@@ -984,12 +979,14 @@ interface BarisUmpanDb extends RekamRowDb {
 
 export function daftarPilihanPraLaga(nowUtc: string): PilihanPraLaga[] {
   const d = dbRo("picks.db");
-  if (!d || !kolomAda(d, "picks", "pick_uid")) return [];
+  if (!d) return [];
+  const columns = pickColumns(d);
+  if (!columns.has("pick_uid") || !columns.has("published_prob")) return [];
   const rows = d
     .prepare(
-      `SELECT * FROM picks
+      `SELECT p.* FROM picks p
        WHERE source = ? AND pick_uid IS NOT NULL AND published_prob IS NOT NULL
-         AND kickoff_utc > ?
+         AND kickoff_utc > ? AND ${nonDuplicatePickSql(columns)}
        ORDER BY kickoff_utc ASC, grade ASC, published_prob DESC`,
     )
     .all(SERI_PRODUKSI, nowUtc) as unknown as BarisUmpanDb[];

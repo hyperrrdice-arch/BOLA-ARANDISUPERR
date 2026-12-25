@@ -336,7 +336,9 @@ async function loadLegacyCorpusRows(div: string): Promise<FitMatchRow[] | null> 
 
 async function main() {
   loadCanonicalRegistry();
-  const ds = new DatabaseSync(dataPath("thestats_dataset.db"));
+  const evaluationDir = process.env.CALIBRATION_INPUT_DIR || path.join(process.cwd(), "tasks");
+  const datasetPath = dbPath("thestats_dataset.db");
+  const ds = new DatabaseSync(datasetPath);
   ds.exec("PRAGMA journal_mode = WAL;");
   ds.exec("PRAGMA busy_timeout = 120000;");
   ds.exec(
@@ -385,9 +387,14 @@ async function main() {
     if (r.away_team_name) set.add(r.away_team_name);
     fixtureNamesByCanonical.set(cid, set);
   }
-  const catalog = up
-    .prepare("SELECT competition_id, name, country FROM competition_catalog WHERE competition_id LIKE 'sm:%'")
-    .all() as { competition_id: string; name: string; country: string | null }[];
+  // Impor CSV mengisi fixture tanpa menginisialisasi katalog Sportmonks.
+  const hasCatalog = up.prepare(
+    "SELECT 1 FROM sqlite_schema WHERE name = 'competition_catalog' COLLATE NOCASE AND type IN ('table', 'view')",
+  ).get() !== undefined;
+  const catalog = hasCatalog
+    ? up.prepare("SELECT competition_id, name, country FROM competition_catalog WHERE competition_id LIKE 'sm:%'")
+      .all() as { competition_id: string; name: string; country: string | null }[]
+    : [];
 
   const teamName = new Map<string, string>();
   for (const t of ds.prepare("SELECT team_id, name FROM teams").all() as { team_id: string; name: string }[]) {
@@ -406,7 +413,7 @@ async function main() {
   const tierByLeague = new Map<string, string>();
   try {
     const tt = JSON.parse(
-      fs.readFileSync(path.join(process.cwd(), "tasks", "tier-table.json"), "utf8"),
+      fs.readFileSync(path.join(evaluationDir, "tier-table.json"), "utf8"),
     ) as { league_id: string; tier: string }[];
     for (const r of tt) tierByLeague.set(r.league_id, r.tier);
   } catch { /* tier dikosongkan bila tabel belum dibuat */ }
@@ -418,7 +425,7 @@ async function main() {
   if (!NO_OOS_GATE) {
     try {
       const raw = JSON.parse(
-        fs.readFileSync(path.join(process.cwd(), "tasks", "oos-gate.json"), "utf8"),
+        fs.readFileSync(path.join(evaluationDir, "oos-gate.json"), "utf8"),
       ) as Record<string, { heldout_logloss: number; naive_logloss: number; n: number }>;
       for (const [k, v] of Object.entries(raw)) oosGate.set(k, v);
     } catch { /* tanpa file gerbang OOS, status murni dari gerbang skala+cakupan */ }
@@ -862,6 +869,7 @@ async function main() {
   // scripts/promote-model.ts. Kegagalan manifest tidak menggagalkan fit.
   try {
     const candidate = writeCandidateManifest(path.join(process.cwd(), "data"), {
+      datasetDir: path.dirname(datasetPath),
       config: {
         kappa: SHRINK_KAPPA,
         kfit: SHRINK_KAPPA,
